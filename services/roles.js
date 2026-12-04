@@ -116,6 +116,8 @@ export const listUsers = async ({search} = {}) => {
       {name: {[Op.iLike]: `%${term}%`}},
       {email: {[Op.iLike]: `%${term}%`}},
       {instagram: {[Op.iLike]: `%${term}%`}},
+      {telegramUsername: {[Op.iLike]: `%${term.replace(/^@+/, '')}%`}},
+      {adminNote: {[Op.iLike]: `%${term}%`}},
     ];
     // chatId — BIGINT; ищем по нему только если запрос состоит из цифр.
     if (/^\d+$/.test(term)) {
@@ -158,6 +160,10 @@ export const listUsers = async ({search} = {}) => {
       name: user.name,
       email: user.email || '',
       instagram: user.instagram || '',
+      telegramUsername: user.telegramUsername || '',
+      adminNote: user.adminNote || '',
+      avatar: user.avatar || '',
+      avatarSource: user.avatarSource || '',
       color: user.color || '',
       banned: Boolean(user.banned),
       banReason: user.banReason || '',
@@ -192,6 +198,10 @@ export const updateAdminUser = async (chatId, data = {}, actorChatId) => {
   if (typeof data.name === 'string') patch.name = data.name.trim();
   if (typeof data.email === 'string') patch.email = data.email.trim() || null;
   if (typeof data.instagram === 'string') patch.instagram = data.instagram.trim() || null;
+  if (typeof data.telegramUsername === 'string') {
+    patch.telegramUsername = data.telegramUsername.trim().replace(/^@+/, '') || null;
+  }
+  if (typeof data.adminNote === 'string') patch.adminNote = data.adminNote.trim() || null;
   if (typeof data.color === 'string') patch.color = data.color.trim() || null;
   if (typeof data.banned === 'boolean') {
     patch.banned = data.banned;
@@ -208,6 +218,10 @@ export const updateAdminUser = async (chatId, data = {}, actorChatId) => {
     name: user.name,
     email: user.email || '',
     instagram: user.instagram || '',
+    telegramUsername: user.telegramUsername || '',
+    adminNote: user.adminNote || '',
+    avatar: user.avatar || '',
+    avatarSource: user.avatarSource || '',
     color: user.color || '',
     banned: Boolean(user.banned),
     banReason: user.banReason || '',

@@ -68,10 +68,19 @@ protectRouter.post('/protect/user', async (req, res) => {
 
   const rolesInfo = await getUserWithRoles(hashData.chatId);
 
+  const publicApiBase = `${process.env.URL_FRONT || 'https://vagclub21.ru'}/api`;
+  let resolvedPhoto = hashData.photo || null;
+  if (userData?.avatar) {
+    resolvedPhoto = /^https?:\/\//i.test(userData.avatar)
+      ? userData.avatar
+      : `${publicApiBase}/image/${userData.avatar}`;
+  }
+
   res.status(200).json({
     user: {
       data: userData,
-      userPhoto: hashData.photo,
+      userPhoto: resolvedPhoto,
+      avatarSource: userData?.avatarSource || (hashData.photo ? 'telegram' : null),
       companies: userCompanies || [],
       roles: rolesInfo?.roles || []
     }

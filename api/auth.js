@@ -75,6 +75,26 @@ router.post('/auth/login', authLimiter, async (req, res) => {
       return res.status(401).json({error: 'Invalid hash'});
     }
 
+    // Сохраняем @username и аватар из Telegram (не перезаписывая свой кастомный аватар)
+    try {
+      const existingUser = await Users.findOne({where: {chatId: result.id}});
+      if (existingUser) {
+        const patch = {};
+        if (result.username && result.username !== existingUser.telegramUsername) {
+          patch.telegramUsername = result.username;
+        }
+        if (result.photo_url && existingUser.avatarSource !== 'custom') {
+          patch.avatar = result.photo_url;
+          patch.avatarSource = 'telegram';
+        }
+        if (Object.keys(patch).length > 0) {
+          await existingUser.update(patch);
+        }
+      }
+    } catch (syncErr) {
+      console.error('[auth] Не удалось синхронизировать TG username/avatar:', syncErr?.message);
+    }
+
     const jwt = {
       chatId: result.id,
       photo: result.photo_url,

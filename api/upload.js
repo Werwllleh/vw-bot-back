@@ -1,7 +1,7 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
-import {Cars, CarsImages} from "../models.js";
+import {Cars, CarsImages, Users} from "../models.js";
 import sequelize from "../db.js";
 import logger from "../functions/logger.js";
 import {deleteFile, fileProcessing, removeFile} from "../services/upload.js";
@@ -42,6 +42,29 @@ router.post("/upload", authenticateAccessToken, async (req, res) => {
         return { filename, path };
       })
     );
+
+    if (uploadCategory === 'avatar') {
+      const user = await Users.findOne({ where: { chatId } });
+      if (!user) {
+        return res.status(404).json({ message: "Пользователь не найден" });
+      }
+      const uploaded = results.find((r) => r?.filename);
+      if (!uploaded?.filename) {
+        return res.status(400).json({ message: "Не удалось обработать аватар" });
+      }
+      if (user.avatarSource === 'custom' && user.avatar) {
+        removeFile(user.avatar, process.env.IMAGES_DIR);
+      }
+      await user.update({
+        avatar: uploaded.filename,
+        avatarSource: 'custom',
+      });
+      return res.status(200).json({
+        message: "Аватар обновлён",
+        avatar: uploaded.filename,
+        files: results,
+      });
+    }
 
     if (uploadCategory === 'car') {
       if (!carId) {
@@ -92,6 +115,18 @@ router.post("/remove", authenticateAccessToken, async (req, res) => {
       return res.status(403).json({
         message: "Не авторизован",
       });
+    }
+
+    if (removeType === 'avatar') {
+      const user = await Users.findOne({ where: { chatId } });
+      if (!user) {
+        return res.status(404).json({ message: "Пользователь не найден" });
+      }
+      if (user.avatarSource === 'custom' && user.avatar) {
+        removeFile(user.avatar, process.env.IMAGES_DIR);
+      }
+      await user.update({ avatar: null, avatarSource: null });
+      return res.status(200).json({ message: "Аватар удалён" });
     }
 
     if (!filename) {
