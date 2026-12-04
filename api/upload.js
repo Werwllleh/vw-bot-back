@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import {Cars, CarsImages} from "../models.js";
+import sequelize from "../db.js";
 import logger from "../functions/logger.js";
 import {deleteFile, fileProcessing, removeFile} from "../services/upload.js";
 import {authenticateAccessToken} from "../services/auth.js";
@@ -21,7 +22,8 @@ router.post("/upload", authenticateAccessToken, async (req, res) => {
     }
 
     const hashData = await validateData(req, res);
-    const chatId = hashData.chatId;
+    if (!hashData && !req.user?.chatId) return;
+    const chatId = hashData?.chatId || req.user?.chatId;
     const uploadCategory = req.body.type;
 
     const carId = req.body.carId;
@@ -41,13 +43,26 @@ router.post("/upload", authenticateAccessToken, async (req, res) => {
       })
     );
 
-    if (uploadCategory === 'car' && carId) {
-      const car = await Cars.findOne({ where: { id: carId } });
-      if (car && (String(car.chatId) === String(chatId) || String(process.env.ADMIN) === String(chatId))) {
-        await Promise.all(
-          results.filter(carImg => carImg?.filename).map(carImg => addCarImage(carId, carImg.filename))
-        );
+    if (uploadCategory === 'car') {
+      if (!carId) {
+        return res.status(400).json({ message: "Не указан ID автомобиля" });
       }
+      const car = await Cars.findOne({ where: { id: carId } });
+      if (!car) {
+        return res.status(404).json({ message: "Автомобиль не найден" });
+      }
+      const isOwner = String(car.chatId) === String(chatId);
+      const isAdmin =
+        String(process.env.ADMIN) === String(chatId) ||
+        (Array.isArray(req.user?.roles) && req.user.roles.some((r) => r === 'ADMIN' || r === 'SUPERADMIN'));
+
+      if (!isOwner && !isAdmin) {
+        return res.status(403).json({ message: "Нет прав на добавление фото к этому автомобилю" });
+      }
+
+      await Promise.all(
+        results.filter(carImg => carImg?.filename).map(carImg => addCarImage(carId, carImg.filename))
+      );
     }
 
     return res.status(200).json({
@@ -69,7 +84,8 @@ router.post("/remove", authenticateAccessToken, async (req, res) => {
     const removeType = req.body.type;
 
     const hashData = await validateData(req, res);
-    const chatId = hashData.chatId;
+    if (!hashData && !req.user?.chatId) return;
+    const chatId = hashData?.chatId || req.user?.chatId;
 
 
     if (!chatId) {
@@ -126,6 +142,53 @@ router.post("/remove", authenticateAccessToken, async (req, res) => {
     return res.status(500).json({
       message: "Ошибка удаления файла",
     });
+  }
+});
+
+router.post("/set-main-car-image", authenticateAccessToken, async (req, res) => {
+  try {
+    const hashData = await validateData(req, res);
+    if (!hashData && !req.user?.chatId) return;
+    const chatId = hashData?.chatId || req.user?.chatId;
+
+    const { carId, imageId, source } = req.body || {};
+    if (!carId || (!imageId && !source)) {
+      return res.status(400).json({ message: "Не указаны данные автомобиля или фото" });
+    }
+
+    const car = await Cars.findOne({ where: { id: carId } });
+    if (!car) {
+      return res.status(404).json({ message: "Автомобиль не найден" });
+    }
+
+    const isOwner = String(car.chatId) === String(chatId);
+    const isAdmin =
+      String(process.env.ADMIN) === String(chatId) ||
+      (Array.isArray(req.user?.roles) && req.user.roles.some((r) => r === 'ADMIN' || r === 'SUPERADMIN'));
+
+    if (!isOwner && !isAdmin) {
+      return res.status(403).json({ message: "Нет прав на изменение фото этого автомобиля" });
+    }
+
+    const targetWhere = imageId ? { id: imageId, carId: car.id } : { source, carId: car.id };
+    const targetImg = await CarsImages.findOne({ where: targetWhere });
+    if (!targetImg) {
+      return res.status(404).json({ message: "Фотография не найдена" });
+    }
+
+    await sequelize.transaction(async (t) => {
+      await CarsImages.update({ isMain: false }, { where: { carId: car.id }, transaction: t });
+      await CarsImages.update({ isMain: true }, { where: { id: targetImg.id }, transaction: t });
+    });
+
+    return res.status(200).json({
+      message: "Главное фото обновлено",
+      imageId: targetImg.id,
+      source: targetImg.source,
+    });
+  } catch (err) {
+    logger("Ошибка установки главного фото авто", err);
+    return res.status(500).json({ message: "Не удалось обновить главное фото" });
   }
 });
 

@@ -40,6 +40,8 @@ export const getUserInfo = async (chatId) => {
           include: [
             {
               model: CarsImages,
+              separate: true,
+              order: [['isMain', 'DESC'], ['id', 'ASC']],
             }
           ]
         },
@@ -73,6 +75,8 @@ export const userCarsData = async (chatId) => {
       include: [
         {
           model: CarsImages,
+          separate: true,
+          order: [['isMain', 'DESC'], ['id', 'ASC']],
         }
       ]
     });

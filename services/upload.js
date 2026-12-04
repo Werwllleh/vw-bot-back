@@ -19,7 +19,10 @@ export const fileProcessing = async (file) => {
   if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, {recursive: true});
   if (!fs.existsSync(applicationsDir)) fs.mkdirSync(applicationsDir, {recursive: true});
 
-  if (fileMimetype.startsWith('image') || fileFormat === 'heic') {
+  const imageExtensions = ['heic', 'heif', 'jpg', 'jpeg', 'png', 'webp', 'avif', 'bmp', 'gif', 'tiff'];
+  const isImage = fileMimetype.startsWith('image') || imageExtensions.includes(fileFormat);
+
+  if (isImage) {
     const baseName = uuidv4();
     const outName = `${baseName}.webp`;
     const tmpName = `${baseName}-orig.${fileFormat || 'tmp'}`;
@@ -30,27 +33,32 @@ export const fileProcessing = async (file) => {
     await file.mv(tmpPath);
 
     try {
-
-      if (fileFormat === 'heic') {
-        return await file.mv(outPath);
-      }
-
       const optimizedImageData = await optimizeImageToWebp(tmpPath, outPath);
 
       if (optimizedImageData && Object.values(optimizedImageData).length) {
         try {
-          if (!fs.existsSync(tmpPath)) throw new Error('Файл не найден: ' + tmpPath);
-          fs.unlink(tmpPath, (e) => {
-            if (e) return logger('Ошибка удаления оригинального изображения', e);
-          });
+          if (fs.existsSync(tmpPath)) {
+            fs.unlink(tmpPath, (e) => {
+              if (e) logger('Ошибка удаления оригинального изображения', e);
+            });
+          }
         } catch (e) {
           console.error(e);
         }
       }
       return {path: outPath, filename: outName};
     } catch (err) {
-      console.error('Оптимизация завершилась с ошибкой:', err);
-      return {path: tmpPath, filename: tmpName};
+      console.error('Оптимизация завершилась с ошибкой, сохраняем исходник в imagesDir:', err);
+      const fallbackPath = path.join(imagesDir, tmpName);
+      try {
+        if (fs.existsSync(tmpPath)) {
+          fs.copyFileSync(tmpPath, fallbackPath);
+          fs.unlinkSync(tmpPath);
+        }
+      } catch (copyErr) {
+        console.error('Ошибка копирования резервного файла:', copyErr);
+      }
+      return {path: fallbackPath, filename: tmpName};
     }
   }
 

@@ -29,7 +29,8 @@ export const getUserCar = async (number, carId) => {
           model: CarsImages,
           required: false,
         }
-      ]
+      ],
+      order: [[CarsImages, 'isMain', 'DESC'], [CarsImages, 'id', 'ASC']],
     });
   }
 
@@ -45,7 +46,8 @@ export const getUserCar = async (number, carId) => {
           model: CarsImages,
           required: false,
         }
-      ]
+      ],
+      order: [[CarsImages, 'isMain', 'DESC'], [CarsImages, 'id', 'ASC']],
     });
   }
 
@@ -58,6 +60,8 @@ export const otherCars = async (count) => {
     include: [
       {
         model: CarsImages,
+        separate: true,
+        order: [['isMain', 'DESC'], ['id', 'ASC']],
       }
     ]
   });
@@ -120,15 +124,11 @@ export const addCarImage = async (carId, sources) => {
     const imageArray = Array.isArray(sources) ? sources : [sources];
 
     return await Promise.all(
-      imageArray.map(source => {
-
-          const path = source
-
-          CarsImages.create({
-            carId,
-            source: path,
-          })
-        }
+      imageArray.map(source =>
+        CarsImages.create({
+          carId,
+          source,
+        })
       )
     );
   } catch (error) {

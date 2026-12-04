@@ -23,6 +23,15 @@ export const generateRefreshToken = async (payload) => {
     .sign(secretKey);
 };
 
+// Короткоживущий внутренний токен для server -> cms admin-шлюза
+export const generateInternalAdminToken = async (role = 'ADMIN') => {
+  return await new SignJWT({ internal: true, role })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuedAt()
+    .setExpirationTime('60s')
+    .sign(secretKey);
+};
+
 // Проверка токена
 export const verifyToken = async (token) => {
   const { payload } = await jwtVerify(token, secretKey);

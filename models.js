@@ -192,6 +192,11 @@ export const CarsImages = sequelize.define('carsImages', {
       key: 'id'
     }
   },
+  isMain: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+  },
 })
 
 export const PartnersImages = sequelize.define('partnerImages', {

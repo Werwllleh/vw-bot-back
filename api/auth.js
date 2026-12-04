@@ -34,6 +34,29 @@ const accessCookieOptions = {
   maxAge: 60 * 60 * 1000, // 1 час
 };
 
+// Клиентский маркер сессии (не-httpOnly, без секрета), синхронизированный с refreshToken
+const sessionMarkerCookieOptions = {
+  ...baseCookieOptions,
+  httpOnly: false,
+  maxAge: 30 * 24 * 60 * 60 * 1000,
+};
+
+const setAuthCookies = (res, { accessToken, refreshToken } = {}) => {
+  if (refreshToken) {
+    res.cookie('refreshToken', refreshToken, refreshCookieOptions);
+  }
+  if (accessToken) {
+    res.cookie('accessToken', accessToken, accessCookieOptions);
+  }
+  res.cookie('auth', '1', sessionMarkerCookieOptions);
+};
+
+const clearAuthCookies = (res) => {
+  res.cookie('refreshToken', '', { ...baseCookieOptions, expires: new Date(0) });
+  res.cookie('accessToken', '', { ...baseCookieOptions, expires: new Date(0) });
+  res.cookie('auth', '', { ...baseCookieOptions, httpOnly: false, expires: new Date(0) });
+};
+
 router.post('/auth/login', authLimiter, async (req, res) => {
   try {
 
@@ -62,8 +85,7 @@ router.post('/auth/login', authLimiter, async (req, res) => {
     const refreshToken = await generateRefreshToken(jwt);
 
     // Отправка токенов
-    res.cookie('refreshToken', refreshToken, refreshCookieOptions);
-    res.cookie('accessToken', accessToken, accessCookieOptions);
+    setAuthCookies(res, { accessToken, refreshToken });
 
     return res.status(200).json({accessToken, chatId: result.id});
   } catch (err) {
@@ -131,8 +153,7 @@ router.post('/auth/register-credentials', authLimiter, async (req, res) => {
     const accessToken = await generateAccessToken(jwt);
     const refreshToken = await generateRefreshToken(jwt);
 
-    res.cookie('refreshToken', refreshToken, refreshCookieOptions);
-    res.cookie('accessToken', accessToken, accessCookieOptions);
+    setAuthCookies(res, { accessToken, refreshToken });
 
     return res.status(200).json({
       user: {
@@ -182,8 +203,7 @@ router.post('/auth/login-credentials', authLimiter, async (req, res) => {
     const accessToken = await generateAccessToken(jwt);
     const refreshToken = await generateRefreshToken(jwt);
 
-    res.cookie('refreshToken', refreshToken, refreshCookieOptions);
-    res.cookie('accessToken', accessToken, accessCookieOptions);
+    setAuthCookies(res, { accessToken, refreshToken });
 
     return res.status(200).json({
       user: {
@@ -278,8 +298,7 @@ router.post('/auth/refresh-token', authLimiter, async (req, res) => {
     const newRefreshToken = await generateRefreshToken(payload);
 
     // Обновление Refresh Token в куки
-    res.cookie('refreshToken', newRefreshToken, refreshCookieOptions);
-    res.cookie('accessToken', accessToken, accessCookieOptions);
+    setAuthCookies(res, { accessToken, refreshToken: newRefreshToken });
 
     return res.status(200).json({accessToken, refreshToken: newRefreshToken});
   } catch (err) {
@@ -304,7 +323,7 @@ router.post('/auth/access-token', authLimiter, async (req, res) => {
     const payload = {chatId: decoded.chatId, photo: decoded.photo, email: decoded.email};
     const accessToken = await generateAccessToken(payload);
 
-    res.cookie('accessToken', accessToken, accessCookieOptions);
+    setAuthCookies(res, { accessToken });
 
     return res.status(200).json({accessToken});
   } catch (err) {
@@ -317,8 +336,7 @@ router.post('/auth/logout', async (req, res) => {
   try {
 
     // Очистка кук (атрибуты должны совпадать с установленными)
-    res.cookie('refreshToken', '', {...baseCookieOptions, expires: new Date(0)});
-    res.cookie('accessToken', '', {...baseCookieOptions, expires: new Date(0)});
+    clearAuthCookies(res);
 
     return res.status(200).json({message: 'Logged out'});
   } catch (err) {

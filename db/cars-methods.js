@@ -100,13 +100,32 @@ export const getCarInfo = async (car_number) => {
   }
 }*/
 
+const cyrToLatPlate = { 'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'У': 'Y', 'Х': 'X' };
+const latToCyrPlate = { 'A': 'А', 'B': 'В', 'E': 'Е', 'K': 'К', 'M': 'М', 'H': 'Н', 'O': 'О', 'P': 'Р', 'C': 'С', 'T': 'Т', 'Y': 'У', 'X': 'Х' };
+
+export const normalizePlateSearchVariants = (input) => {
+  if (!input || typeof input !== 'string') return [];
+  const trimmed = input.trim().toUpperCase();
+  if (!trimmed) return [];
+
+  const toCyrillic = (str) =>
+    str.split('').map((char) => latToCyrPlate[char] || char).join('');
+  const toLatin = (str) =>
+    str.split('').map((char) => cyrToLatPlate[char] || char).join('');
+
+  return Array.from(new Set([trimmed, toCyrillic(trimmed), toLatin(trimmed)]));
+};
+
 export const getUsersCars = async ({ number, page = 1, limit = 20 }) => {
   try {
-    const whereCondition = number
+    const variants = number ? normalizePlateSearchVariants(number) : [];
+    const whereCondition = variants.length > 0
       ? {
-        number: {
-          [Op.like]: `%${number}%`,
-        },
+        [Op.or]: variants.map((v) => ({
+          number: {
+            [Op.iLike]: `%${v}%`,
+          },
+        })),
       }
       : {};
 
@@ -118,7 +137,7 @@ export const getUsersCars = async ({ number, page = 1, limit = 20 }) => {
           { model: Users },
           { model: CarsImages },
         ],
-        order: [['createdAt', 'DESC']],
+        order: [['createdAt', 'DESC'], [CarsImages, 'isMain', 'DESC'], [CarsImages, 'id', 'ASC']],
       });
 
       return {
@@ -143,7 +162,7 @@ export const getUsersCars = async ({ number, page = 1, limit = 20 }) => {
       ],
       limit,
       offset,
-      order: [['createdAt', 'DESC']],
+      order: [['createdAt', 'DESC'], [CarsImages, 'isMain', 'DESC'], [CarsImages, 'id', 'ASC']],
       distinct: true, // ❗ обязательно при include
     });
 
