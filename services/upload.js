@@ -2,6 +2,7 @@ import {v4 as uuidv4} from "uuid";
 import path from "path";
 import fs from "fs";
 import sharp from "sharp";
+import heicConvert from "heic-convert";
 import logger from "../functions/logger.js";
 
 export const fileProcessing = async (file) => {
@@ -72,21 +73,50 @@ export const fileProcessing = async (file) => {
   throw new Error('Неподдерживаемый файл');
 };
 
+const convertHeicToBuffer = async (inputPath) => {
+  const inputBuffer = await fs.promises.readFile(inputPath);
+  const outputBuffer = await heicConvert({
+    buffer: inputBuffer,
+    format: 'JPEG',
+    quality: 0.92,
+  });
+  return Buffer.from(outputBuffer);
+};
+
 export const optimizeImageToWebp = async (inputPath, outputPath, opts = {}) => {
   const {quality = 85} = opts;
 
   if (!fs.existsSync(inputPath)) throw new Error('Файл не найден: ' + inputPath);
 
-  return sharp(inputPath)
-    .rotate() // использовать Exif
-    .resize(1200, 1200, {
+  const ext = path.extname(inputPath).toLowerCase();
+  const isHeicExt = ext === '.heic' || ext === '.heif';
+
+  const processSharp = (source) =>
+    sharp(source)
+      .rotate() // использовать Exif
+      .resize(1200, 1200, {
         fit: 'inside',
-        withoutEnlargement: true
-      }
-    )
-    .webp({quality})
-    .withMetadata()
-    .toFile(outputPath);
+        withoutEnlargement: true,
+      })
+      .webp({quality})
+      .withMetadata()
+      .toFile(outputPath);
+
+  if (isHeicExt) {
+    const decoded = await convertHeicToBuffer(inputPath);
+    return processSharp(decoded);
+  }
+
+  try {
+    return await processSharp(inputPath);
+  } catch (err) {
+    // Иногда iPhone-файлы имеют расширение .jpg/.tmp, но внутри HEIF/HEIC — пробуем heic-convert
+    if (/heif|heic|bad seek|unsupported image format/i.test(String(err?.message || ''))) {
+      const decoded = await convertHeicToBuffer(inputPath);
+      return processSharp(decoded);
+    }
+    throw err;
+  }
 };
 
 export const deleteFile = async (imageFile) => {
