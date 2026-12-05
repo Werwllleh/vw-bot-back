@@ -80,6 +80,8 @@ cmsRouter.post(
 
       const cmsPayload = {
         title: title.trim(),
+        on_check: true,
+        active: false,
         description: description.trim(),
         categories,
 
@@ -119,7 +121,7 @@ cmsRouter.post(
             ? contacts.phones
               .filter((item) => item?.phone?.trim())
               .map((item) => ({
-                phone: item.phone.trim(),
+                phone: cleanPhone(item.phone.trim()),
               }))
             : [],
 
