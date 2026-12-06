@@ -227,4 +227,59 @@ router.post("/set-main-car-image", authenticateAccessToken, async (req, res) => 
   }
 });
 
+router.post("/set-car-image-focal", authenticateAccessToken, async (req, res) => {
+  try {
+    const hashData = await validateData(req, res);
+    if (!hashData && !req.user?.chatId) return;
+    const chatId = hashData?.chatId || req.user?.chatId;
+
+    const { carId, imageId, source, focalX, focalY } = req.body || {};
+    if (!carId || (!imageId && !source)) {
+      return res.status(400).json({ message: "Не указаны данные автомобиля или фото" });
+    }
+
+    const rawX = Number(focalX);
+    const rawY = Number(focalY);
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) {
+      return res.status(400).json({ message: "Некорректные координаты кадра" });
+    }
+
+    const clampedX = Math.max(0, Math.min(100, Math.round(rawX)));
+    const clampedY = Math.max(0, Math.min(100, Math.round(rawY)));
+
+    const car = await Cars.findOne({ where: { id: carId } });
+    if (!car) {
+      return res.status(404).json({ message: "Автомобиль не найден" });
+    }
+
+    const isOwner = String(car.chatId) === String(chatId);
+    const isAdmin =
+      String(process.env.ADMIN) === String(chatId) ||
+      (Array.isArray(req.user?.roles) && req.user.roles.some((r) => r === 'ADMIN' || r === 'SUPERADMIN'));
+
+    if (!isOwner && !isAdmin) {
+      return res.status(403).json({ message: "Нет прав на изменение фото этого автомобиля" });
+    }
+
+    const targetWhere = imageId ? { id: imageId, carId: car.id } : { source, carId: car.id };
+    const targetImg = await CarsImages.findOne({ where: targetWhere });
+    if (!targetImg) {
+      return res.status(404).json({ message: "Фотография не найдена" });
+    }
+
+    await targetImg.update({ focalX: clampedX, focalY: clampedY });
+
+    return res.status(200).json({
+      message: "Кадр фото обновлён",
+      imageId: targetImg.id,
+      source: targetImg.source,
+      focalX: clampedX,
+      focalY: clampedY,
+    });
+  } catch (err) {
+    logger("Ошибка обновления кадра фото авто", err);
+    return res.status(500).json({ message: "Не удалось обновить кадр фото" });
+  }
+});
+
 export default router;

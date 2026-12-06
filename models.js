@@ -201,6 +201,16 @@ export const CarsImages = sequelize.define('carsImages', {
     allowNull: false,
     defaultValue: false,
   },
+  focalX: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 50,
+  },
+  focalY: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 50,
+  },
 })
 
 export const PartnersImages = sequelize.define('partnerImages', {

@@ -134,7 +134,7 @@ export const listUsers = async ({search} = {}) => {
       {
         model: Cars,
         attributes: ['id', 'brand', 'model', 'year', 'number', 'note', 'drive2'],
-        include: [{model: CarsImages, attributes: ['id', 'source', 'isMain']}],
+        include: [{model: CarsImages, attributes: ['id', 'source', 'isMain', 'focalX', 'focalY']}],
       },
     ],
     order: [['id', 'DESC']],
@@ -151,7 +151,13 @@ export const listUsers = async ({search} = {}) => {
       drive2: car.drive2 || '',
       images: [...(car.carsImages || [])]
         .sort((a, b) => (b.isMain ? 1 : 0) - (a.isMain ? 1 : 0) || a.id - b.id)
-        .map((img) => ({id: img.id, source: img.source, isMain: Boolean(img.isMain)})),
+        .map((img) => ({
+          id: img.id,
+          source: img.source,
+          isMain: Boolean(img.isMain),
+          focalX: typeof img.focalX === 'number' ? img.focalX : 50,
+          focalY: typeof img.focalY === 'number' ? img.focalY : 50,
+        })),
     }));
 
     return {
@@ -233,7 +239,7 @@ export const updateAdminUser = async (chatId, data = {}, actorChatId) => {
 export const updateUserCarAdmin = async (chatId, carId, data = {}) => {
   const car = await Cars.findOne({
     where: {id: carId, chatId},
-    include: [{model: CarsImages, attributes: ['id', 'source', 'isMain']}],
+    include: [{model: CarsImages, attributes: ['id', 'source', 'isMain', 'focalX', 'focalY']}],
   });
   if (!car) throw new Error('CAR_NOT_FOUND');
 
@@ -255,7 +261,15 @@ export const updateUserCarAdmin = async (chatId, carId, data = {}) => {
     number: car.number,
     note: car.note || '',
     drive2: car.drive2 || '',
-    images: (car.carsImages || []).map((img) => ({id: img.id, source: img.source})),
+    images: [...(car.carsImages || [])]
+      .sort((a, b) => (b.isMain ? 1 : 0) - (a.isMain ? 1 : 0) || a.id - b.id)
+      .map((img) => ({
+        id: img.id,
+        source: img.source,
+        isMain: Boolean(img.isMain),
+        focalX: typeof img.focalX === 'number' ? img.focalX : 50,
+        focalY: typeof img.focalY === 'number' ? img.focalY : 50,
+      })),
   };
 };
 
