@@ -83,8 +83,13 @@ router.post("/upload", authenticateAccessToken, async (req, res) => {
         return res.status(403).json({ message: "Нет прав на добавление фото к этому автомобилю" });
       }
 
+      const focal = {
+        focalX: req.body?.focalX,
+        focalY: req.body?.focalY,
+      };
+
       await Promise.all(
-        results.filter(carImg => carImg?.filename).map(carImg => addCarImage(carId, carImg.filename))
+        results.filter(carImg => carImg?.filename).map(carImg => addCarImage(carId, carImg.filename, focal))
       );
     }
 

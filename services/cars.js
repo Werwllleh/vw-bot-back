@@ -118,16 +118,22 @@ export const updateUserCar = async (carId, data) => {
   return car;
 }
 
-export const addCarImage = async (carId, sources) => {
+export const addCarImage = async (carId, sources, focal = {}) => {
   try {
     // Если пришёл один файл — делаем массив
     const imageArray = Array.isArray(sources) ? sources : [sources];
+    const rawX = Number(focal?.focalX);
+    const rawY = Number(focal?.focalY);
+    const focalX = Number.isFinite(rawX) ? Math.max(0, Math.min(100, Math.round(rawX))) : 50;
+    const focalY = Number.isFinite(rawY) ? Math.max(0, Math.min(100, Math.round(rawY))) : 50;
 
     return await Promise.all(
       imageArray.map(source =>
         CarsImages.create({
           carId,
           source,
+          focalX,
+          focalY,
         })
       )
     );
