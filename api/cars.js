@@ -9,7 +9,7 @@ import {authenticateAccessToken} from "../services/auth.js";
 import {validateData} from "./protect.js";
 import {addUserCar, getUserCar, otherCars, updateUserCar} from "../services/cars.js";
 import {Cars, CarsImages} from "../models.js";
-import {logEvent, EVENT_TYPES} from "../services/events.js";
+import {logEvent, EVENT_TYPES, buildChanges, buildCarSlug} from "../services/events.js";
 
 const adminId = process.env.ADMIN;
 
@@ -34,7 +34,16 @@ router.post("/add-car", authenticateAccessToken, async (req, res) => {
         const data = await addUserCar(chatId, carInfo);
         await logEvent(EVENT_TYPES.CAR_ADDED, {
           chatId,
-          payload: {brand: carInfo.brand, model: carInfo.model, number: carInfo.number},
+          payload: {
+            carId: data.id,
+            slug: buildCarSlug(data),
+            brand: data.brand || carInfo.brand,
+            model: data.model || carInfo.model,
+            year: data.year || carInfo.year || null,
+            number: data.number || carInfo.number || null,
+            note: data.note || carInfo.note || null,
+            drive2: data.drive2 || carInfo.drive2 || null,
+          },
         });
         return res.status(200).json({
           carId: data.id
@@ -91,9 +100,45 @@ router.post("/update-car", authenticateAccessToken, async (req, res) => {
         });
       }
 
+      const beforeCar = {
+        brand: checkCarData.brand,
+        model: checkCarData.model,
+        year: checkCarData.year,
+        number: checkCarData.number,
+        note: checkCarData.note,
+        drive2: checkCarData.drive2,
+      };
       const update = await updateUserCar(carId, newCarInfo);
 
       if (update) {
+        const afterCar = {
+          brand: newCarInfo.brand ?? beforeCar.brand,
+          model: newCarInfo.model ?? beforeCar.model,
+          year: newCarInfo.year !== undefined ? newCarInfo.year : beforeCar.year,
+          number: newCarInfo.number !== undefined ? newCarInfo.number : beforeCar.number,
+          note: newCarInfo.note !== undefined ? newCarInfo.note : beforeCar.note,
+          drive2: newCarInfo.drive2 !== undefined ? newCarInfo.drive2 : beforeCar.drive2,
+        };
+        const changes = buildChanges(beforeCar, afterCar, [
+          {key: 'brand', label: 'Марка'},
+          {key: 'model', label: 'Модель'},
+          {key: 'year', label: 'Год выпуска'},
+          {key: 'number', label: 'Госномер'},
+          {key: 'note', label: 'Описание'},
+          {key: 'drive2', label: 'Drive2'},
+        ]);
+        await logEvent(EVENT_TYPES.CAR_UPDATED, {
+          chatId,
+          payload: {
+            carId: checkCarData.id,
+            slug: buildCarSlug({id: checkCarData.id, brand: afterCar.brand, model: afterCar.model}),
+            brand: afterCar.brand,
+            model: afterCar.model,
+            year: afterCar.year || null,
+            number: afterCar.number || null,
+            changes,
+          },
+        });
         return res.status(200).json({
           message: "Данные обновлены",
         });
@@ -161,6 +206,19 @@ router.post("/delete-car", authenticateAccessToken, async (req, res) => {
 
       await Cars.destroy({
         where: { id: carData.id }
+      });
+
+      await logEvent(EVENT_TYPES.CAR_DELETED, {
+        chatId,
+        payload: {
+          carId: carData.id,
+          brand: carData.brand,
+          model: carData.model,
+          year: carData.year || null,
+          number: carData.number || null,
+          note: carData.note || null,
+          photosCount: Array.isArray(carData.carsImages) ? carData.carsImages.length : 0,
+        },
       });
 
       return res.status(200).json({

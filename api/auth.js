@@ -162,7 +162,7 @@ router.post('/auth/register-credentials', authLimiter, async (req, res) => {
 
     await logEvent(EVENT_TYPES.USER_REGISTERED, {
       chatId: user.chatId,
-      payload: { name: user.name, email: user.email },
+      payload: { name: user.name, email: user.email, method: 'email' },
     });
 
     const jwt = {
@@ -464,7 +464,12 @@ router.post('/auth/forgot-password', authLimiter, async (req, res) => {
 
     await logEvent(EVENT_TYPES.USER_UPDATED, {
       chatId: user.chatId,
-      payload: { action: 'forgot_password_requested', deliveredVia },
+      payload: {
+        action: 'forgot_password_requested',
+        name: user.name,
+        email: user.email,
+        deliveredVia,
+      },
     });
 
     return res.status(200).json(genericResponse);
@@ -518,7 +523,11 @@ router.post('/auth/reset-password', authLimiter, async (req, res) => {
 
     await logEvent(EVENT_TYPES.USER_UPDATED, {
       chatId: user.chatId,
-      payload: { action: 'password_reset_completed' },
+      payload: {
+        action: 'password_reset_completed',
+        name: user.name,
+        email: user.email,
+      },
     });
 
     return res.status(200).json({

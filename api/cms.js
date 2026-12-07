@@ -5,7 +5,7 @@ import {UserCompanies, Users} from "../models.js";
 import axios from "axios";
 import {CMS_API} from "../utils/consts.js";
 import {cleanPhone} from "../utils/utils.js";
-import {logEvent, EVENT_TYPES} from "../services/events.js";
+import {logEvent, EVENT_TYPES, buildChanges} from "../services/events.js";
 
 
 const cmsRouter = express.Router();
@@ -160,7 +160,14 @@ cmsRouter.post(
 
       await logEvent(EVENT_TYPES.PARTNER_CREATED, {
         chatId,
-        payload: {companyId: createdCompany.id, title: title.trim()},
+        payload: {
+          companyId: createdCompany.id,
+          slug: createdCompany.slug || null,
+          title: title.trim(),
+          discount: cmsPayload.discount ?? null,
+          address: cmsPayload.address || null,
+          description: description?.trim()?.slice(0, 300) || null,
+        },
       });
 
       return res.status(201).json({
@@ -566,6 +573,15 @@ cmsRouter.patch(
         },
       };
 
+      // Получаем текущее состояние компании в CMS до PATCH, чтобы зафиксировать diff в журнале
+      let prevCompany = null;
+      try {
+        const prevRes = await axios.get(`${CMS_API}/api/partner/${encodeURIComponent(String(companyId))}`);
+        prevCompany = prevRes.data?.doc ?? prevRes.data ?? null;
+      } catch {
+        // Не блокируем обновление компании, если чтение предыдущего состояния не удалось
+      }
+
       /*
        * Важно:
        *
@@ -592,6 +608,56 @@ cmsRouter.patch(
         });
       }
 
+      const extractPhones = (obj) =>
+        (Array.isArray(obj?.contacts?.phones) ? obj.contacts.phones : [])
+          .map((item) => item?.phone)
+          .filter(Boolean);
+      const extractEmails = (obj) =>
+        (Array.isArray(obj?.contacts?.emails) ? obj.contacts.emails : [])
+          .map((item) => item?.email)
+          .filter(Boolean);
+      const extractMediaId = (val) => {
+        if (!val) return null;
+        return typeof val === 'object' ? (val.id ?? null) : val;
+      };
+      const extractGalleryIds = (obj) =>
+        (Array.isArray(obj?.gallery) ? obj.gallery : [])
+          .map((item) => (typeof item === 'object' ? (item?.image?.id ?? item?.id ?? null) : item))
+          .filter((v) => v != null);
+
+      const companyChanges = prevCompany
+        ? buildChanges(prevCompany, cmsPayload, [
+            {key: 'title', label: 'Название'},
+            {key: 'description', label: 'Описание'},
+            {key: 'discount', label: 'Скидка (%)', format: (v) => (v != null && v !== '' ? `${v}%` : null)},
+            {key: 'address', label: 'Адрес'},
+            {key: 'instagram', label: 'Instagram', get: (o) => o?.contacts?.instagram},
+            {key: 'telegram', label: 'Telegram', get: (o) => o?.contacts?.telegram},
+            {key: 'vk', label: 'VK', get: (o) => o?.contacts?.vk},
+            {key: 'max', label: 'MAX', get: (o) => o?.contacts?.max},
+            {key: 'avito', label: 'Avito', get: (o) => o?.contacts?.avito},
+            {key: 'site', label: 'Сайт', get: (o) => o?.contacts?.site},
+            {key: 'yandexMaps', label: 'Яндекс.Карты', get: (o) => o?.contacts?.yandexMaps},
+            {key: 'phones', label: 'Телефоны', get: extractPhones},
+            {key: 'emails', label: 'Email', get: extractEmails},
+            {
+              key: 'logo',
+              label: 'Логотип',
+              get: (o) => extractMediaId(o?.logo),
+              format: (v) => (v != null ? `ID ${v}` : 'Нет'),
+            },
+            {
+              key: 'gallery',
+              label: 'Галерея',
+              get: (o) => extractGalleryIds(o).join(','),
+              format: (v) => {
+                const count = v ? String(v).split(',').filter(Boolean).length : 0;
+                return count ? `Фото: ${count} шт.` : 'Пусто';
+              },
+            },
+          ])
+        : [];
+
       /*
        * UserCompanies.create здесь не нужен.
        *
@@ -599,7 +665,14 @@ cmsRouter.patch(
        */
       await logEvent(EVENT_TYPES.COMPANY_UPDATED, {
         chatId,
-        payload: {companyId, title: title.trim()},
+        payload: {
+          companyId,
+          slug: updatedCompany.slug || prevCompany?.slug || null,
+          title: title.trim(),
+          discount: cmsPayload.discount ?? null,
+          address: cmsPayload.address || null,
+          changes: companyChanges,
+        },
       });
 
       return res.status(200).json({

@@ -12,11 +12,11 @@ import {
   deleteUserCarAdmin,
 } from '../services/roles.js';
 import {attachCompany, detachCompany} from '../services/companies.js';
-import {getPartnersCount} from '../services/cms.js';
-import {listEvents} from '../services/events.js';
+import {getPartnersCount, getUserCompanyInfo} from '../services/cms.js';
+import {listEvents, logEvent, EVENT_TYPES, buildChanges, buildCarSlug} from '../services/events.js';
 import {fileProcessing} from '../services/upload.js';
 import {addCarImage} from '../services/cars.js';
-import {Users, Cars} from '../models.js';
+import {Users, Cars, Roles} from '../models.js';
 import {CMS_API} from '../utils/consts.js';
 
 export const adminRouter = express.Router();
@@ -53,7 +53,12 @@ adminRouter.get('/admin/me', requireRole(...CONTENT_LEVEL), (req, res) => {
 // Журнал событий для дашборда (keyset-пагинация по 15).
 adminRouter.get('/admin/events', requireRole(...CONTENT_LEVEL), async (req, res) => {
   try {
-    const result = await listEvents({cursor: req.query.cursor, limit: req.query.limit});
+    const result = await listEvents({
+      cursor: req.query.cursor,
+      limit: req.query.limit,
+      type: req.query.type,
+      types: req.query.types,
+    });
     res.status(200).json(result);
   } catch (err) {
     handleError(res, err);
@@ -95,7 +100,46 @@ adminRouter.get('/admin/users', requireRole(...ADMIN_LEVEL), async (req, res) =>
 // Редактирование профиля и блокировка пользователя — admin|superadmin.
 adminRouter.patch('/admin/users/:chatId', requireRole(...ADMIN_LEVEL), async (req, res) => {
   try {
+    const beforeUser = await Users.findOne({where: {chatId: req.params.chatId}}).catch(() => null);
+    const beforeSnapshot = beforeUser
+      ? {
+          name: beforeUser.name,
+          email: beforeUser.email,
+          instagram: beforeUser.instagram,
+          telegramUsername: beforeUser.telegramUsername,
+          adminNote: beforeUser.adminNote,
+          banned: Boolean(beforeUser.banned),
+          banReason: beforeUser.banReason,
+        }
+      : null;
+
     const user = await updateAdminUser(req.params.chatId, req.body || {}, req.currentUser?.chatId);
+
+    const changes = beforeSnapshot
+      ? buildChanges(beforeSnapshot, user, [
+          {key: 'name', label: 'Имя'},
+          {key: 'email', label: 'Email'},
+          {key: 'instagram', label: 'Instagram'},
+          {key: 'telegramUsername', label: 'Telegram'},
+          {key: 'adminNote', label: 'Заметка админа'},
+          {key: 'banned', label: 'Блокировка', format: (v) => (v ? 'Заблокирован' : 'Активен')},
+          {key: 'banReason', label: 'Причина блокировки'},
+        ])
+      : [];
+
+    if (changes.length > 0) {
+      await logEvent(EVENT_TYPES.ADMIN_USER_UPDATED, {
+        chatId: req.currentUser?.chatId ?? null,
+        payload: {
+          targetChatId: user.chatId,
+          targetName: user.name,
+          banned: Boolean(user.banned),
+          banReason: user.banReason || null,
+          changes,
+        },
+      });
+    }
+
     res.status(200).json({user});
   } catch (err) {
     handleError(res, err);
@@ -105,7 +149,47 @@ adminRouter.patch('/admin/users/:chatId', requireRole(...ADMIN_LEVEL), async (re
 // Редактирование авто пользователя — admin|superadmin.
 adminRouter.patch('/admin/users/:chatId/cars/:carId', requireRole(...ADMIN_LEVEL), async (req, res) => {
   try {
+    const beforeCar = await Cars.findOne({where: {id: req.params.carId, chatId: req.params.chatId}}).catch(() => null);
+    const beforeSnapshot = beforeCar
+      ? {
+          brand: beforeCar.brand,
+          model: beforeCar.model,
+          year: beforeCar.year,
+          number: beforeCar.number,
+          note: beforeCar.note,
+          drive2: beforeCar.drive2,
+        }
+      : null;
+
     const car = await updateUserCarAdmin(req.params.chatId, req.params.carId, req.body || {});
+
+    const changes = beforeSnapshot
+      ? buildChanges(beforeSnapshot, car, [
+          {key: 'brand', label: 'Марка'},
+          {key: 'model', label: 'Модель'},
+          {key: 'year', label: 'Год выпуска'},
+          {key: 'number', label: 'Госномер'},
+          {key: 'note', label: 'Описание'},
+          {key: 'drive2', label: 'Drive2'},
+        ])
+      : [];
+
+    if (changes.length > 0) {
+      await logEvent(EVENT_TYPES.ADMIN_CAR_UPDATED, {
+        chatId: req.currentUser?.chatId ?? null,
+        payload: {
+          targetChatId: req.params.chatId,
+          carId: car.id,
+          slug: buildCarSlug(car),
+          brand: car.brand,
+          model: car.model,
+          year: car.year || null,
+          number: car.number || null,
+          changes,
+        },
+      });
+    }
+
     res.status(200).json({car});
   } catch (err) {
     handleError(res, err);
@@ -130,6 +214,22 @@ adminRouter.post('/admin/users/:chatId/cars/:carId/images', requireRole(...ADMIN
         created.push({id: img.id, source: img.source});
       }
     }
+    if (created.length > 0) {
+      await logEvent(EVENT_TYPES.ADMIN_CAR_UPDATED, {
+        chatId: req.currentUser?.chatId ?? null,
+        payload: {
+          action: 'images_added',
+          targetChatId: req.params.chatId,
+          carId: car.id,
+          slug: buildCarSlug(car),
+          brand: car.brand,
+          model: car.model,
+          year: car.year || null,
+          number: car.number || null,
+          addedCount: created.length,
+        },
+      });
+    }
     res.status(201).json({images: created});
   } catch (err) {
     handleError(res, err);
@@ -139,7 +239,24 @@ adminRouter.post('/admin/users/:chatId/cars/:carId/images', requireRole(...ADMIN
 // Удаление фото авто пользователя — admin|superadmin.
 adminRouter.delete('/admin/users/:chatId/cars/:carId/images/:imageId', requireRole(...ADMIN_LEVEL), async (req, res) => {
   try {
+    const car = await Cars.findOne({where: {id: req.params.carId, chatId: req.params.chatId}}).catch(() => null);
     const result = await deleteUserCarImageAdmin(req.params.chatId, req.params.carId, req.params.imageId);
+    if (car) {
+      await logEvent(EVENT_TYPES.ADMIN_CAR_UPDATED, {
+        chatId: req.currentUser?.chatId ?? null,
+        payload: {
+          action: 'image_deleted',
+          targetChatId: req.params.chatId,
+          carId: car.id,
+          slug: buildCarSlug(car),
+          brand: car.brand,
+          model: car.model,
+          year: car.year || null,
+          number: car.number || null,
+          imageId: Number(req.params.imageId),
+        },
+      });
+    }
     res.status(200).json(result);
   } catch (err) {
     handleError(res, err);
@@ -149,7 +266,20 @@ adminRouter.delete('/admin/users/:chatId/cars/:carId/images/:imageId', requireRo
 // Удаление авто пользователя — admin|superadmin.
 adminRouter.delete('/admin/users/:chatId/cars/:carId', requireRole(...ADMIN_LEVEL), async (req, res) => {
   try {
+    const beforeCar = await Cars.findOne({where: {id: req.params.carId, chatId: req.params.chatId}}).catch(() => null);
     const result = await deleteUserCarAdmin(req.params.chatId, req.params.carId);
+    await logEvent(EVENT_TYPES.ADMIN_CAR_DELETED, {
+      chatId: req.currentUser?.chatId ?? null,
+      payload: {
+        targetChatId: req.params.chatId,
+        carId: Number(req.params.carId),
+        brand: beforeCar?.brand || null,
+        model: beforeCar?.model || null,
+        year: beforeCar?.year || null,
+        number: beforeCar?.number || null,
+        note: beforeCar?.note || null,
+      },
+    });
     res.status(200).json(result);
   } catch (err) {
     handleError(res, err);
@@ -163,7 +293,32 @@ adminRouter.post('/admin/roles', requireRole(ROLES.SUPERADMIN), async (req, res)
     return res.status(400).json({error: 'chatId и role обязательны'});
   }
   try {
+    const prevUser = await Users.findOne({
+      where: {chatId},
+      include: [{model: Roles, through: {attributes: []}}],
+    }).catch(() => null);
+    const previousRoles = (prevUser?.roles || []).map((r) => r.value);
+
     const user = await setUserRole(chatId, role);
+
+    await logEvent(EVENT_TYPES.ADMIN_ROLE_CHANGED, {
+      chatId: req.currentUser?.chatId ?? null,
+      payload: {
+        targetChatId: chatId,
+        targetName: user?.name || prevUser?.name || null,
+        previousRole: previousRoles[0] || 'user',
+        newRole: role,
+        changes: [
+          {
+            field: 'role',
+            label: 'Роль',
+            before: previousRoles[0] || 'user',
+            after: role,
+          },
+        ],
+      },
+    });
+
     res.status(200).json({user});
   } catch (err) {
     handleError(res, err);
@@ -178,6 +333,16 @@ adminRouter.post('/admin/companies/attach', requireRole(...ADMIN_LEVEL), async (
   }
   try {
     const result = await attachCompany(chatId, companyId);
+    const company = await getUserCompanyInfo(Number(companyId)).catch(() => null);
+    await logEvent(EVENT_TYPES.ADMIN_COMPANY_ATTACHED, {
+      chatId: req.currentUser?.chatId ?? null,
+      payload: {
+        targetChatId: chatId,
+        companyId: Number(companyId),
+        title: company?.title || null,
+        slug: company?.slug || null,
+      },
+    });
     res.status(200).json(result);
   } catch (err) {
     handleError(res, err);
@@ -191,7 +356,17 @@ adminRouter.post('/admin/companies/detach', requireRole(...ADMIN_LEVEL), async (
     return res.status(400).json({error: 'chatId и companyId обязательны'});
   }
   try {
+    const company = await getUserCompanyInfo(Number(companyId)).catch(() => null);
     const result = await detachCompany(chatId, companyId);
+    await logEvent(EVENT_TYPES.ADMIN_COMPANY_DETACHED, {
+      chatId: req.currentUser?.chatId ?? null,
+      payload: {
+        targetChatId: chatId,
+        companyId: Number(companyId),
+        title: company?.title || null,
+        slug: company?.slug || null,
+      },
+    });
     res.status(200).json(result);
   } catch (err) {
     handleError(res, err);
