@@ -4,7 +4,13 @@ import {validateData} from "./protect.js";
 import {translite} from "../functions/translite.js";
 import {Partners} from "../models.js";
 import {randomColor} from "../functions/randomColor.js";
-import {isCompanyClaimed} from "../services/companies.js";
+import {
+  isCompanyClaimed,
+  getMyAttachRequest,
+  createAttachRequest,
+} from "../services/companies.js";
+import {createCaptchaChallenge, verifyCaptchaChallenge} from "../services/captcha.js";
+import {logEvent, EVENT_TYPES} from "../services/events.js";
 
 const router = express.Router();
 
@@ -20,6 +26,89 @@ router.get('/company/:id/attached', async (req, res) => {
     return res.status(200).json({attached});
   } catch (error) {
     console.error('Ошибка проверки прикрепления компании', error);
+    return res.status(500).json({error: 'internal error'});
+  }
+});
+
+// Капча для заявки на прикрепление компании
+router.get('/company/attach-captcha', authenticateAccessToken, async (req, res) => {
+  try {
+    const challenge = await createCaptchaChallenge('company_attach');
+    return res.status(200).json(challenge);
+  } catch (error) {
+    console.error('Ошибка генерации капчи', error);
+    return res.status(500).json({error: 'Не удалось сгенерировать капчу'});
+  }
+});
+
+// Статус собственной заявки пользователя на прикрепление компании
+router.get('/company/:id/my-attach-request', authenticateAccessToken, async (req, res) => {
+  const hashData = await validateData(req, res);
+  if (!hashData) return;
+  try {
+    const request = await getMyAttachRequest(hashData.chatId, req.params.id);
+    return res.status(200).json({request});
+  } catch (error) {
+    if (error.message === 'INVALID_COMPANY_ID') {
+      return res.status(400).json({error: 'Некорректный id компании'});
+    }
+    if (error.message === 'USER_NOT_FOUND') {
+      return res.status(404).json({error: 'Пользователь не найден'});
+    }
+    console.error('Ошибка получения статуса заявки на компанию', error);
+    return res.status(500).json({error: 'internal error'});
+  }
+});
+
+// Подача заявки на прикрепление компании (с проверкой капчи)
+router.post('/company/:id/attach-request', authenticateAccessToken, async (req, res) => {
+  const hashData = await validateData(req, res);
+  if (!hashData) return;
+
+  const {phone, comment, captchaToken, captchaAnswer} = req.body || {};
+  const captchaCheck = await verifyCaptchaChallenge(captchaToken, captchaAnswer, 'company_attach');
+  if (!captchaCheck.ok) {
+    const msgMap = {
+      CAPTCHA_REQUIRED: 'Введите символы с картинки',
+      CAPTCHA_EXPIRED: 'Срок действия капчи истёк, обновите её и попробуйте снова',
+      CAPTCHA_INVALID: 'Некорректная капча, обновите её',
+      CAPTCHA_WRONG: 'Неверный код с картинки',
+    };
+    return res.status(400).json({
+      error: msgMap[captchaCheck.error] || 'Ошибка проверки капчи',
+      code: captchaCheck.error,
+    });
+  }
+
+  try {
+    const request = await createAttachRequest({
+      chatId: hashData.chatId,
+      companyId: req.params.id,
+      phone,
+      comment,
+    });
+    await logEvent(EVENT_TYPES.COMPANY_ATTACH_REQUESTED, {
+      chatId: hashData.chatId,
+      payload: {
+        requestId: request.id,
+        companyId: request.companyId,
+        title: request.companyTitle,
+        slug: request.companySlug,
+      },
+    });
+    return res.status(201).json({request});
+  } catch (error) {
+    const map = {
+      INVALID_COMPANY_ID: [400, 'Некорректный id компании'],
+      INVALID_PHONE: [400, 'Укажите корректный номер телефона'],
+      USER_NOT_FOUND: [404, 'Пользователь не найден'],
+      COMPANY_NOT_FOUND: [404, 'Компания не найдена'],
+      COMPANY_ALREADY_CLAIMED: [409, 'Компания уже прикреплена к другому пользователю'],
+      REQUEST_ALREADY_PENDING: [409, 'Вы уже отправили заявку на эту компанию, она ожидает проверки'],
+    };
+    const mapped = map[error.message];
+    if (mapped) return res.status(mapped[0]).json({error: mapped[1]});
+    console.error('Ошибка создания заявки на прикрепление компании', error);
     return res.status(500).json({error: 'internal error'});
   }
 });

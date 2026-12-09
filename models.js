@@ -348,3 +348,49 @@ PasswordResetTokens.belongsTo(Users, {
   foreignKey: 'userId',
   as: 'user',
 });
+
+export const CompanyAttachRequests = sequelize.define(
+  'company_attach_requests',
+  {
+    id: {type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true},
+    userId: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: {
+        model: Users,
+        key: 'id',
+      },
+      onUpdate: 'CASCADE',
+      onDelete: 'CASCADE',
+    },
+    companyId: {type: DataTypes.INTEGER, allowNull: false},
+    companyTitle: {type: DataTypes.STRING, allowNull: true},
+    companySlug: {type: DataTypes.STRING, allowNull: true},
+    status: {type: DataTypes.STRING(24), allowNull: false, defaultValue: 'pending'},
+    phone: {type: DataTypes.STRING(32), allowNull: true},
+    comment: {type: DataTypes.TEXT, allowNull: true},
+    rejectReason: {type: DataTypes.TEXT, allowNull: true},
+    reviewedBy: {type: DataTypes.BIGINT, allowNull: true},
+    reviewedAt: {type: DataTypes.DATE, allowNull: true},
+  },
+  {
+    tableName: 'company_attach_requests',
+    timestamps: true,
+    indexes: [
+      {fields: ['status', 'createdAt']},
+      {fields: ['companyId', 'status']},
+      {fields: ['userId', 'companyId', 'status']},
+    ],
+  },
+);
+
+Users.hasMany(CompanyAttachRequests, {
+  foreignKey: 'userId',
+  as: 'companyAttachRequests',
+  onDelete: 'CASCADE',
+});
+
+CompanyAttachRequests.belongsTo(Users, {
+  foreignKey: 'userId',
+  as: 'user',
+});

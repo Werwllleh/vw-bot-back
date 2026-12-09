@@ -16,6 +16,8 @@ export const EVENT_TYPES = {
   ADMIN_CAR_DELETED: 'admin_car_deleted',
   ADMIN_COMPANY_ATTACHED: 'admin_company_attached',
   ADMIN_COMPANY_DETACHED: 'admin_company_detached',
+  COMPANY_ATTACH_REQUESTED: 'company_attach_requested',
+  ADMIN_COMPANY_ATTACH_REJECTED: 'admin_company_attach_rejected',
 };
 
 const normalizeComparable = (val) => {

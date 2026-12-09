@@ -11,7 +11,14 @@ import {
   deleteUserCarImageAdmin,
   deleteUserCarAdmin,
 } from '../services/roles.js';
-import {attachCompany, detachCompany} from '../services/companies.js';
+import {
+  attachCompany,
+  detachCompany,
+  listAttachRequests,
+  approveAttachRequest,
+  rejectAttachRequest,
+  getPendingAttachRequestsCount,
+} from '../services/companies.js';
 import {getPartnersCount, getUserCompanyInfo} from '../services/cms.js';
 import {listEvents, logEvent, EVENT_TYPES, buildChanges, buildCarSlug} from '../services/events.js';
 import {fileProcessing} from '../services/upload.js';
@@ -36,6 +43,9 @@ const ERROR_STATUS = {
   CANNOT_BAN_SELF: [400, 'Нельзя заблокировать самого себя'],
   CAR_NOT_FOUND: [404, 'Автомобиль не найден'],
   IMAGE_NOT_FOUND: [404, 'Фото не найдено'],
+  INVALID_REQUEST_ID: [400, 'Некорректный id заявки'],
+  REQUEST_NOT_FOUND: [404, 'Заявка не найдена'],
+  REQUEST_ALREADY_PROCESSED: [409, 'Заявка уже обработана'],
 };
 
 const handleError = (res, err) => {
@@ -71,17 +81,18 @@ adminRouter.get('/admin/stats', requireRole(...CONTENT_LEVEL), async (req, res) 
     const internalToken = await generateInternalAdminToken(
       req.currentUser?.roles?.includes(ROLES.SUPERADMIN) ? ROLES.SUPERADMIN : ROLES.ADMIN
     );
-    const [users, cars, partners, cmsRes] = await Promise.all([
+    const [users, cars, partners, pendingAttachRequests, cmsRes] = await Promise.all([
       Users.count(),
       Cars.count(),
       getPartnersCount(),
+      getPendingAttachRequestsCount(),
       fetch(`${CMS_API}/api/admin-cms/stats`, {
         headers: { Authorization: `Bearer ${internalToken}` },
       })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
     ]);
-    res.status(200).json({users, cars, partners, cms: cmsRes});
+    res.status(200).json({users, cars, partners, pendingAttachRequests, cms: cmsRes});
   } catch (err) {
     handleError(res, err);
   }
@@ -368,6 +379,63 @@ adminRouter.post('/admin/companies/detach', requireRole(...ADMIN_LEVEL), async (
       },
     });
     res.status(200).json(result);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// Заявки на прикрепление компаний — admin|superadmin.
+adminRouter.get('/admin/company-attach-requests', requireRole(...ADMIN_LEVEL), async (req, res) => {
+  try {
+    const status = req.query.status || 'pending';
+    const requests = await listAttachRequests({status});
+    res.status(200).json({requests});
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+adminRouter.post('/admin/company-attach-requests/:id/approve', requireRole(...ADMIN_LEVEL), async (req, res) => {
+  try {
+    const request = await approveAttachRequest({
+      requestId: req.params.id,
+      adminChatId: req.currentUser?.chatId ?? null,
+    });
+    await logEvent(EVENT_TYPES.ADMIN_COMPANY_ATTACHED, {
+      chatId: req.currentUser?.chatId ?? null,
+      payload: {
+        requestId: request.id,
+        targetChatId: request.user?.chatId ?? null,
+        companyId: request.companyId,
+        title: request.companyTitle || null,
+        slug: request.companySlug || null,
+      },
+    });
+    res.status(200).json({request});
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+adminRouter.post('/admin/company-attach-requests/:id/reject', requireRole(...ADMIN_LEVEL), async (req, res) => {
+  try {
+    const request = await rejectAttachRequest({
+      requestId: req.params.id,
+      adminChatId: req.currentUser?.chatId ?? null,
+      rejectReason: req.body?.rejectReason,
+    });
+    await logEvent(EVENT_TYPES.ADMIN_COMPANY_ATTACH_REJECTED, {
+      chatId: req.currentUser?.chatId ?? null,
+      payload: {
+        requestId: request.id,
+        targetChatId: request.user?.chatId ?? null,
+        companyId: request.companyId,
+        title: request.companyTitle || null,
+        slug: request.companySlug || null,
+        rejectReason: request.rejectReason || null,
+      },
+    });
+    res.status(200).json({request});
   } catch (err) {
     handleError(res, err);
   }
