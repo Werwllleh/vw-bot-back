@@ -74,9 +74,9 @@ app.get("/api", async (req, res) => {
     return res.json("work");
 });
 
-app.use("/api/car", express.static("img/cars"));
-app.use("/api/image", express.static(process.env.IMAGES_DIR));
-app.use("/api/bot", express.static("img/bot-data"));
+app.use("/api/car", express.static("img/cars", { maxAge: "7d" }));
+app.use("/api/image", express.static(process.env.IMAGES_DIR, { maxAge: "30d", immutable: true }));
+app.use("/api/bot", express.static("img/bot-data", { maxAge: "7d" }));
 
 
 // Общий rate-limit на всё API (кроме статики выше)
