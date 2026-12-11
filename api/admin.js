@@ -23,7 +23,8 @@ import {getPartnersCount, getUserCompanyInfo} from '../services/cms.js';
 import {listEvents, logEvent, EVENT_TYPES, buildChanges, buildCarSlug} from '../services/events.js';
 import {fileProcessing} from '../services/upload.js';
 import {addCarImage} from '../services/cars.js';
-import {Users, Cars, Roles} from '../models.js';
+import {Op} from 'sequelize';
+import {Users, Cars, CarsImages, Roles} from '../models.js';
 import {CMS_API} from '../utils/consts.js';
 
 export const adminRouter = express.Router();
@@ -152,6 +153,183 @@ adminRouter.patch('/admin/users/:chatId', requireRole(...ADMIN_LEVEL), async (re
     }
 
     res.status(200).json({user});
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// Список всех автомобилей для админки (с владельцем и фото) — admin|superadmin.
+adminRouter.get('/admin/cars', requireRole(...ADMIN_LEVEL), async (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    const brand = String(req.query.brand || '').trim();
+    const hasPhotos = String(req.query.hasPhotos || '').trim();
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 40));
+
+    const where = {};
+    if (brand) {
+      where.brand = {[Op.iLike]: brand};
+    }
+
+    const allCars = await Cars.findAll({
+      where,
+      include: [
+        {
+          model: Users,
+          attributes: ['id', 'chatId', 'name', 'telegramUsername', 'email', 'avatar', 'color', 'banned'],
+        },
+        {
+          model: CarsImages,
+          attributes: ['id', 'source', 'focalX', 'focalY'],
+        },
+      ],
+      order: [['id', 'DESC']],
+    });
+
+    const brandsSet = new Set();
+    for (const c of allCars) {
+      if (c.brand) brandsSet.add(String(c.brand).trim());
+    }
+
+    let filtered = allCars;
+    if (search) {
+      const q = search.toLowerCase();
+      filtered = filtered.filter((c) => {
+        const hay = [
+          c.brand,
+          c.model,
+          c.number,
+          c.year,
+          c.note,
+          c.user?.name,
+          c.user?.telegramUsername,
+          c.user?.email,
+          c.chatId,
+        ]
+          .filter((v) => v !== null && v !== undefined)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    if (hasPhotos === 'yes') {
+      filtered = filtered.filter((c) => Array.isArray(c.carsImages) && c.carsImages.length > 0);
+    } else if (hasPhotos === 'no') {
+      filtered = filtered.filter((c) => !Array.isArray(c.carsImages) || c.carsImages.length === 0);
+    }
+
+    const total = filtered.length;
+    const offset = (page - 1) * limit;
+    const cars = filtered.slice(offset, offset + limit).map((c) => ({
+      id: c.id,
+      brand: c.brand,
+      model: c.model,
+      year: c.year,
+      number: c.number,
+      note: c.note,
+      drive2: c.drive2,
+      chatId: String(c.chatId),
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+      carsImages: (c.carsImages || []).map((img) => ({
+        id: img.id,
+        source: img.source,
+        focalX: img.focalX,
+        focalY: img.focalY,
+      })),
+      user: c.user
+        ? {
+            id: c.user.id,
+            chatId: String(c.user.chatId),
+            name: c.user.name,
+            telegramUsername: c.user.telegramUsername,
+            email: c.user.email,
+            avatar: c.user.avatar,
+            color: c.user.color,
+            banned: Boolean(c.user.banned),
+          }
+        : null,
+    }));
+
+    res.status(200).json({
+      cars,
+      total,
+      page,
+      limit,
+      brands: Array.from(brandsSet).sort((a, b) => a.localeCompare(b, 'ru')),
+    });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// Перепривязка автомобиля к другому пользователю — admin|superadmin.
+adminRouter.patch('/admin/cars/:carId/owner', requireRole(...ADMIN_LEVEL), async (req, res) => {
+  try {
+    const carId = Number(req.params.carId);
+    const newChatIdRaw = req.body?.newChatId;
+    if (!Number.isInteger(carId) || carId <= 0) {
+      return res.status(400).json({error: 'Некорректный ID автомобиля'});
+    }
+    if (newChatIdRaw === undefined || newChatIdRaw === null || String(newChatIdRaw).trim() === '') {
+      return res.status(400).json({error: 'Укажите нового владельца'});
+    }
+
+    const car = await Cars.findByPk(carId);
+    if (!car) return res.status(404).json({error: 'Автомобиль не найден'});
+
+    const newOwner = await Users.findOne({where: {chatId: String(newChatIdRaw).trim()}});
+    if (!newOwner) return res.status(404).json({error: 'Новый владелец не найден'});
+
+    const prevChatId = String(car.chatId);
+    const nextChatId = String(newOwner.chatId);
+    if (prevChatId === nextChatId) {
+      return res.status(200).json({car, changed: false});
+    }
+
+    const prevOwner = await Users.findOne({
+      where: {chatId: prevChatId},
+      attributes: ['chatId', 'name', 'telegramUsername'],
+    }).catch(() => null);
+
+    car.chatId = newOwner.chatId;
+    await car.save();
+
+    await logEvent(EVENT_TYPES.ADMIN_CAR_OWNER_CHANGED, {
+      chatId: req.currentUser?.chatId ?? null,
+      payload: {
+        carId: car.id,
+        slug: buildCarSlug(car),
+        brand: car.brand,
+        model: car.model,
+        year: car.year || null,
+        number: car.number || null,
+        prevChatId,
+        prevOwnerName: prevOwner?.name || null,
+        newChatId: nextChatId,
+        newOwnerName: newOwner.name || null,
+      },
+    });
+
+    res.status(200).json({
+      car: {
+        ...car.toJSON(),
+        chatId: nextChatId,
+      },
+      owner: {
+        id: newOwner.id,
+        chatId: nextChatId,
+        name: newOwner.name,
+        telegramUsername: newOwner.telegramUsername,
+        email: newOwner.email,
+        avatar: newOwner.avatar,
+        color: newOwner.color,
+        banned: Boolean(newOwner.banned),
+      },
+      changed: true,
+    });
   } catch (err) {
     handleError(res, err);
   }

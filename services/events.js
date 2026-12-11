@@ -14,6 +14,7 @@ export const EVENT_TYPES = {
   ADMIN_ROLE_CHANGED: 'admin_role_changed',
   ADMIN_CAR_UPDATED: 'admin_car_updated',
   ADMIN_CAR_DELETED: 'admin_car_deleted',
+  ADMIN_CAR_OWNER_CHANGED: 'admin_car_owner_changed',
   ADMIN_COMPANY_ATTACHED: 'admin_company_attached',
   ADMIN_COMPANY_DETACHED: 'admin_company_detached',
   COMPANY_ATTACH_REQUESTED: 'company_attach_requested',
