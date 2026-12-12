@@ -4,6 +4,7 @@ import {Cars, Events, Users} from '../models.js';
 // Типы событий журнала дашборда.
 export const EVENT_TYPES = {
   USER_REGISTERED: 'user_registered',
+  USER_LOGIN: 'user_login',
   CAR_ADDED: 'car_added',
   CAR_UPDATED: 'car_updated',
   CAR_DELETED: 'car_deleted',

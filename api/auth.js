@@ -107,6 +107,11 @@ router.post('/auth/login', authLimiter, async (req, res) => {
     // Отправка токенов
     setAuthCookies(res, { accessToken, refreshToken });
 
+    await logEvent(EVENT_TYPES.USER_LOGIN, {
+      chatId: result.id,
+      payload: { method: 'telegram', username: result.username || null },
+    });
+
     return res.status(200).json({accessToken, chatId: result.id});
   } catch (err) {
     console.error('Error during login:', err);
@@ -224,6 +229,11 @@ router.post('/auth/login-credentials', authLimiter, async (req, res) => {
     const refreshToken = await generateRefreshToken(jwt);
 
     setAuthCookies(res, { accessToken, refreshToken });
+
+    await logEvent(EVENT_TYPES.USER_LOGIN, {
+      chatId: user.chatId,
+      payload: { method: 'email', name: user.name || null, email: user.email || null },
+    });
 
     return res.status(200).json({
       user: {

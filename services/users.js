@@ -7,8 +7,8 @@ export const createUser = async (payload) => {
   try {
     return await Users.create({
       chatId: payload.chatId,
-      name: payload.name.trim(),
-      instagram: payload.instagram.trim(),
+      name: payload.name ? String(payload.name).trim() : null,
+      instagram: payload.instagram ? String(payload.instagram).trim() : null,
       color: randomColor(),
     });
   } catch (error) {

@@ -50,6 +50,9 @@ export const getUserCompanyInfo = async (id) => {
     const response = await axios.get(`${CMS_API}/api/partner/${id}`);
     return response?.data || null;
   } catch (error) {
+    if (error?.response?.status === 404) {
+      return null;
+    }
     console.error(`Ошибка запроса получения компании ${id}:`, error.message);
     return null;
   }

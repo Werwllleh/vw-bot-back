@@ -8,6 +8,7 @@ import {deleteFile, fileProcessing, removeFile} from "../services/upload.js";
 import {authenticateAccessToken} from "../services/auth.js";
 import {validateData} from "./protect.js";
 import {addCarImage} from "../services/cars.js";
+import {logEvent, EVENT_TYPES, buildCarSlug} from "../services/events.js";
 
 const router = express.Router();
 
@@ -59,6 +60,10 @@ router.post("/upload", authenticateAccessToken, async (req, res) => {
         avatar: uploaded.filename,
         avatarSource: 'custom',
       });
+      await logEvent(EVENT_TYPES.USER_UPDATED, {
+        chatId,
+        payload: { name: user.name || null, action: 'avatar_updated' },
+      });
       return res.status(200).json({
         message: "Аватар обновлён",
         avatar: uploaded.filename,
@@ -88,9 +93,26 @@ router.post("/upload", authenticateAccessToken, async (req, res) => {
         focalY: req.body?.focalY,
       };
 
+      const uploadedCarImgs = results.filter(carImg => carImg?.filename);
       await Promise.all(
-        results.filter(carImg => carImg?.filename).map(carImg => addCarImage(carId, carImg.filename, focal))
+        uploadedCarImgs.map(carImg => addCarImage(carId, carImg.filename, focal))
       );
+
+      if (uploadedCarImgs.length) {
+        await logEvent(EVENT_TYPES.CAR_UPDATED, {
+          chatId,
+          payload: {
+            carId: car.id,
+            slug: buildCarSlug(car),
+            brand: car.brand,
+            model: car.model,
+            year: car.year || null,
+            number: car.number || null,
+            action: 'images_added',
+            addedCount: uploadedCarImgs.length,
+          },
+        });
+      }
     }
 
     return res.status(200).json({
@@ -131,6 +153,10 @@ router.post("/remove", authenticateAccessToken, async (req, res) => {
         removeFile(user.avatar, process.env.IMAGES_DIR);
       }
       await user.update({ avatar: null, avatarSource: null });
+      await logEvent(EVENT_TYPES.USER_UPDATED, {
+        chatId,
+        payload: { name: user.name || null, action: 'avatar_deleted' },
+      });
       return res.status(200).json({ message: "Аватар удалён" });
     }
 
@@ -153,7 +179,9 @@ router.post("/remove", authenticateAccessToken, async (req, res) => {
 
       // Проверка прав: только владелец автомобиля или администратор
       const isOwner = carImage.car && String(carImage.car.chatId) === String(chatId);
-      const isAdmin = String(process.env.ADMIN) === String(chatId);
+      const isAdmin =
+        String(process.env.ADMIN) === String(chatId) ||
+        (Array.isArray(req.user?.roles) && req.user.roles.some((r) => r === 'ADMIN' || r === 'SUPERADMIN'));
 
       if (!isOwner && !isAdmin) {
         return res.status(403).json({ message: "Нет доступа для удаления этого файла" });
@@ -164,6 +192,19 @@ router.post("/remove", authenticateAccessToken, async (req, res) => {
 
       await CarsImages.destroy({
         where: { id: carImage.id },
+      });
+
+      await logEvent(EVENT_TYPES.CAR_UPDATED, {
+        chatId,
+        payload: {
+          carId: carImage.carId,
+          slug: buildCarSlug(carImage.car),
+          brand: carImage.car?.brand || null,
+          model: carImage.car?.model || null,
+          year: carImage.car?.year || null,
+          number: carImage.car?.number || null,
+          action: 'image_deleted',
+        },
       });
 
       return res.status(200).json({

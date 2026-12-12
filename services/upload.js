@@ -49,7 +49,14 @@ export const fileProcessing = async (file) => {
       }
       return {path: outPath, filename: outName};
     } catch (err) {
-      console.error('Оптимизация завершилась с ошибкой, сохраняем исходник в imagesDir:', err);
+      console.error('Оптимизация завершилась с ошибкой:', err);
+      const isHeic = fileFormat === 'heic' || fileFormat === 'heif' || /heic|heif/i.test(fileMimetype);
+      if (isHeic) {
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch (_) {}
+        throw new Error('Не удалось обработать фото в формате HEIC. Попробуйте загрузить JPG или PNG.');
+      }
       const fallbackPath = path.join(imagesDir, tmpName);
       try {
         if (fs.existsSync(tmpPath)) {
@@ -92,7 +99,7 @@ export const optimizeImageToWebp = async (inputPath, outputPath, opts = {}) => {
   const isHeicExt = ext === '.heic' || ext === '.heif';
 
   const processSharp = (source) =>
-    sharp(source)
+    sharp(source, {unlimited: true})
       .rotate() // использовать Exif
       .resize(1200, 1200, {
         fit: 'inside',
