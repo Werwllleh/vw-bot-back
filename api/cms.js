@@ -1,5 +1,5 @@
 import express from "express";
-import {authenticateAccessToken} from "../services/auth.js";
+import {authenticateAccessToken, generateInternalAdminToken} from "../services/auth.js";
 import {validateData} from "./protect.js";
 import {UserCompanies, Users} from "../models.js";
 import axios from "axios";
@@ -140,9 +140,15 @@ cmsRouter.post(
         },
       };
 
+      const internalToken = await generateInternalAdminToken('ADMIN');
       const cmsResponse = await axios.post(
         `${CMS_API}/api/partner`,
         cmsPayload,
+        {
+          headers: {
+            Authorization: `Bearer ${internalToken}`,
+          },
+        },
       );
 
       const createdCompany = cmsResponse.data?.doc ?? cmsResponse.data;
@@ -503,10 +509,28 @@ cmsRouter.patch(
           }))
         : [];
 
+      // Получаем текущее состояние компании в CMS до PATCH, чтобы сохранить статус публикации и зафиксировать diff
+      let prevCompany = null;
+      try {
+        const prevRes = await axios.get(`${CMS_API}/api/partner/${encodeURIComponent(String(companyId))}`);
+        prevCompany = prevRes.data?.doc ?? prevRes.data ?? null;
+      } catch {
+        // Не блокируем обновление компании, если чтение предыдущего состояния не удалось
+      }
+
+      if (prevCompany?.blacklist) {
+        return res.status(403).json({
+          message: 'Компания заблокирована, редактирование недоступно',
+        });
+      }
+
+      // Опубликованная компания остаётся active: true; неопубликованная — остаётся на проверке
+      const keepActive = Boolean(prevCompany?.active);
+
       const cmsPayload = {
         title: title.trim(),
-        on_check: true,
-        active: false,
+        on_check: !keepActive,
+        active: keepActive,
         description: description.trim(),
 
         categories: categoryIds,
@@ -573,15 +597,6 @@ cmsRouter.patch(
         },
       };
 
-      // Получаем текущее состояние компании в CMS до PATCH, чтобы зафиксировать diff в журнале
-      let prevCompany = null;
-      try {
-        const prevRes = await axios.get(`${CMS_API}/api/partner/${encodeURIComponent(String(companyId))}`);
-        prevCompany = prevRes.data?.doc ?? prevRes.data ?? null;
-      } catch {
-        // Не блокируем обновление компании, если чтение предыдущего состояния не удалось
-      }
-
       /*
        * Важно:
        *
@@ -590,11 +605,17 @@ cmsRouter.patch(
        *
        * PATCH /api/partner/15
        */
+      const internalToken = await generateInternalAdminToken('ADMIN');
       const cmsResponse = await axios.patch(
         `${CMS_API}/api/partner/${encodeURIComponent(
           String(companyId),
         )}`,
         cmsPayload,
+        {
+          headers: {
+            Authorization: `Bearer ${internalToken}`,
+          },
+        },
       );
 
       const updatedCompany =
@@ -674,6 +695,33 @@ cmsRouter.patch(
           changes: companyChanges,
         },
       });
+
+      // Удаляем из CMS только те медиа, которые реально принадлежали этой компании и были убраны пользователем
+      if (prevCompany) {
+        const prevMediaIds = new Set();
+        const prevLogoId = extractMediaId(prevCompany.logo);
+        if (prevLogoId != null) prevMediaIds.add(String(prevLogoId));
+        for (const gid of extractGalleryIds(prevCompany)) {
+          prevMediaIds.add(String(gid));
+        }
+
+        const nextMediaIds = new Set();
+        if (cmsPayload.logo != null) nextMediaIds.add(String(cmsPayload.logo));
+        for (const gid of galleryIds) {
+          nextMediaIds.add(String(gid));
+        }
+
+        const removedIds = [...prevMediaIds].filter((id) => !nextMediaIds.has(id));
+        if (removedIds.length) {
+          await Promise.allSettled(
+            removedIds.map((mediaId) =>
+              axios.delete(`${CMS_API}/api/media_partners/remove/${encodeURIComponent(mediaId)}`, {
+                headers: { Authorization: `Bearer ${internalToken}` },
+              })
+            )
+          );
+        }
+      }
 
       return res.status(200).json({
         message: 'Компания успешно обновлена',
