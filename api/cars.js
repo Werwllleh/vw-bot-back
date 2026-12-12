@@ -49,9 +49,17 @@ router.post("/add-car", authenticateAccessToken, async (req, res) => {
           carId: data.id
         });
       } else {
+        const isOwner = String(checkCarData.chatId) === String(chatId);
+        if (isOwner) {
+          return res.status(409).json({
+            carId: checkCarData.id,
+            isOwner: true,
+            message: "Этот автомобиль уже в вашем гараже — можно добавить фото",
+          });
+        }
         return res.status(409).json({
-          carId: checkCarData.id,
-          message: "Данный номер авто уже зарегистрирован, добавьте фото",
+          isOwner: false,
+          message: "Автомобиль с таким номером уже зарегистрирован на другого участника. Если это ваша машина — напишите администратору клуба для переноса",
         });
       }
     } catch (error) {
