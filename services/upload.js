@@ -91,7 +91,7 @@ const convertHeicToBuffer = async (inputPath) => {
 };
 
 export const optimizeImageToWebp = async (inputPath, outputPath, opts = {}) => {
-  const {quality = 85} = opts;
+  const {quality = 88} = opts;
 
   if (!fs.existsSync(inputPath)) throw new Error('Файл не найден: ' + inputPath);
 
@@ -101,7 +101,7 @@ export const optimizeImageToWebp = async (inputPath, outputPath, opts = {}) => {
   const processSharp = (source) =>
     sharp(source, {unlimited: true})
       .rotate() // использовать Exif
-      .resize(1200, 1200, {
+      .resize(1920, 1920, {
         fit: 'inside',
         withoutEnlargement: true,
       })
