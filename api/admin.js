@@ -1,5 +1,6 @@
 import express from 'express';
 import {authenticateAccessToken, generateInternalAdminToken, requireRole} from '../services/auth.js';
+import {revalidateByCollection, revalidateByGlobal, revalidateFrontends} from '../services/revalidate.js';
 import {
   ROLES,
   CONTENT_LEVEL,
@@ -726,11 +727,14 @@ adminRouter.post('/admin/cms/collections/:collection', requireRole(...CONTENT_LE
     });
   }
 
-  return proxyCmsRequest(req, res, `/collections/${collection}`, {
+  await proxyCmsRequest(req, res, `/collections/${collection}`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(req.body || {}),
   });
+  if (res.statusCode < 400) {
+    revalidateByCollection(collection).catch(() => {});
+  }
 });
 
 // Обновление записи коллекции CMS
@@ -742,11 +746,14 @@ adminRouter.patch('/admin/cms/collections/:collection/:id', requireRole(...CONTE
   if (!canAccessCmsCollection(req.currentUser?.roles, collection)) {
     return res.status(403).json({error: 'Недостаточно прав для этой коллекции'});
   }
-  return proxyCmsRequest(req, res, `/collections/${collection}/${encodeURIComponent(id)}`, {
+  await proxyCmsRequest(req, res, `/collections/${collection}/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(req.body || {}),
   });
+  if (res.statusCode < 400) {
+    revalidateByCollection(collection).catch(() => {});
+  }
 });
 
 // Удаление записи коллекции CMS
@@ -758,9 +765,12 @@ adminRouter.delete('/admin/cms/collections/:collection/:id', requireRole(...CONT
   if (!canAccessCmsCollection(req.currentUser?.roles, collection)) {
     return res.status(403).json({error: 'Недостаточно прав для этой коллекции'});
   }
-  return proxyCmsRequest(req, res, `/collections/${collection}/${encodeURIComponent(id)}`, {
+  await proxyCmsRequest(req, res, `/collections/${collection}/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
+  if (res.statusCode < 400) {
+    revalidateByCollection(collection).catch(() => {});
+  }
 });
 
 // Чтение глобала CMS
@@ -784,10 +794,24 @@ adminRouter.patch('/admin/cms/globals/:slug', requireRole(...CONTENT_LEVEL), asy
   if (!canAccessCmsGlobal(req.currentUser?.roles, slug)) {
     return res.status(403).json({error: 'Недостаточно прав для этого раздела'});
   }
-  return proxyCmsRequest(req, res, `/globals/${slug}`, {
+  await proxyCmsRequest(req, res, `/globals/${slug}`, {
     method: 'PATCH',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(req.body || {}),
+  });
+  if (res.statusCode < 400) {
+    revalidateByGlobal(slug).catch(() => {});
+  }
+});
+
+// Ручной сброс всего кеша сайта из админки
+adminRouter.post('/admin/revalidate', requireRole(...CONTENT_LEVEL), async (req, res) => {
+  const results = await revalidateFrontends({all: true});
+  const okCount = results.filter((r) => r.ok).length;
+  return res.status(200).json({
+    ok: okCount > 0,
+    message: okCount > 0 ? 'Кеш сайта сброшен' : 'Не удалось достучаться до фронтенда',
+    results,
   });
 });
 

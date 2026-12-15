@@ -6,6 +6,7 @@ import axios from "axios";
 import {CMS_API} from "../utils/consts.js";
 import {cleanPhone} from "../utils/utils.js";
 import {logEvent, EVENT_TYPES, buildChanges} from "../services/events.js";
+import {revalidateFrontends} from "../services/revalidate.js";
 
 
 const cmsRouter = express.Router();
@@ -175,6 +176,8 @@ cmsRouter.post(
           description: description?.trim()?.slice(0, 300) || null,
         },
       });
+
+      revalidateFrontends({tags: ['partners'], paths: ['/partners', '/']}).catch(() => {});
 
       return res.status(201).json({
         message: 'Компания успешно создана',
@@ -722,6 +725,8 @@ cmsRouter.patch(
           );
         }
       }
+
+      revalidateFrontends({tags: ['partners'], paths: ['/partners', '/']}).catch(() => {});
 
       return res.status(200).json({
         message: 'Компания успешно обновлена',
