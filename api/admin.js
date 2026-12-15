@@ -27,6 +27,7 @@ import {addCarImage} from '../services/cars.js';
 import {Op} from 'sequelize';
 import {Users, Cars, CarsImages, Roles} from '../models.js';
 import {CMS_API} from '../utils/consts.js';
+import {generateBlogArticle, generateRichText} from '../services/blog-ai.js';
 
 export const adminRouter = express.Router();
 
@@ -801,6 +802,73 @@ adminRouter.patch('/admin/cms/globals/:slug', requireRole(...CONTENT_LEVEL), asy
   });
   if (res.statusCode < 400) {
     revalidateByGlobal(slug).catch(() => {});
+  }
+});
+
+// Универсальная генерация / улучшение текста для WYSIWYG-редактора в админке
+adminRouter.post('/admin/ai/text', requireRole(...CONTENT_LEVEL), async (req, res) => {
+  try {
+    const {mode, context, tone, prompt, currentText} = req.body || {};
+    const result = await generateRichText({
+      mode,
+      context,
+      tone,
+      prompt,
+      currentText,
+    });
+    return res.status(200).json(result);
+  } catch (err) {
+    if (err.message === 'PROMPT_TOO_SHORT') {
+      return res.status(400).json({error: 'Опишите задачу или тезисы (минимум 5 символов)'});
+    }
+    if (err.message === 'TEXT_TOO_SHORT') {
+      return res.status(400).json({error: 'В редакторе пока нет текста для улучшения'});
+    }
+    if (err.message === 'AI_NOT_CONFIGURED') {
+      return res.status(503).json({error: 'Сервис генерации текста не настроен на сервере'});
+    }
+    if (err.message === 'AI_EMPTY_RESPONSE') {
+      return res.status(502).json({error: 'Модель вернула пустой ответ, попробуйте ещё раз'});
+    }
+    const upstreamMsg = err?.response?.data?.error?.message || err?.response?.data?.error;
+    console.error('admin ai text error:', err?.response?.status || err?.code || err?.message);
+    return res.status(502).json({
+      error: upstreamMsg || 'Не удалось сгенерировать текст, попробуйте позже',
+    });
+  }
+});
+
+// Генерация черновика статьи блога по тезисам через AgentNexus API
+adminRouter.post('/admin/blog/generate', requireRole(...CONTENT_LEVEL), async (req, res) => {
+  try {
+    const {brief, categoryTitle, tone, length, existingTitle} = req.body || {};
+    const draft = await generateBlogArticle({
+      brief,
+      categoryTitle,
+      tone,
+      length,
+      existingTitle,
+    });
+    return res.status(200).json(draft);
+  } catch (err) {
+    if (err.message === 'BRIEF_TOO_SHORT') {
+      return res.status(400).json({error: 'Опишите тезисы подробнее (минимум 10 символов)'});
+    }
+    if (err.message === 'AI_NOT_CONFIGURED') {
+      return res.status(503).json({error: 'Сервис генерации статей не настроен на сервере'});
+    }
+    if (
+      err.message === 'AI_EMPTY_RESPONSE' ||
+      err.message === 'AI_INVALID_JSON' ||
+      err.message === 'AI_INCOMPLETE_RESPONSE'
+    ) {
+      return res.status(502).json({error: 'Модель вернула некорректный формат ответа, попробуйте ещё раз'});
+    }
+    const upstreamMsg = err?.response?.data?.error?.message || err?.response?.data?.error;
+    console.error('admin blog generate error:', err?.response?.status || err?.code || err?.message);
+    return res.status(502).json({
+      error: upstreamMsg || 'Не удалось сгенерировать статью, попробуйте позже',
+    });
   }
 });
 
