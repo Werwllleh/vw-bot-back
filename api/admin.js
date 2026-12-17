@@ -1,4 +1,8 @@
 import express from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import sharp from 'sharp';
 import {authenticateAccessToken, generateInternalAdminToken, requireRole} from '../services/auth.js';
 import {revalidateByCollection, revalidateByGlobal, revalidateFrontends} from '../services/revalidate.js';
 import {
@@ -27,7 +31,8 @@ import {addCarImage} from '../services/cars.js';
 import {Op} from 'sequelize';
 import {Users, Cars, CarsImages, Roles} from '../models.js';
 import {CMS_API} from '../utils/consts.js';
-import {generateBlogArticle, generateRichText} from '../services/blog-ai.js';
+import {generateBlogArticle, generateRichText, logAiUsage} from '../services/blog-ai.js';
+import {aiLimiter} from '../functions/rateLimit.js';
 
 export const adminRouter = express.Router();
 
@@ -183,7 +188,7 @@ adminRouter.get('/admin/cars', requireRole(...ADMIN_LEVEL), async (req, res) => 
         },
         {
           model: CarsImages,
-          attributes: ['id', 'source', 'focalX', 'focalY'],
+          attributes: ['id', 'source', 'isMain', 'focalX', 'focalY'],
         },
       ],
       order: [['id', 'DESC']],
@@ -235,12 +240,15 @@ adminRouter.get('/admin/cars', requireRole(...ADMIN_LEVEL), async (req, res) => 
       chatId: String(c.chatId),
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
-      carsImages: (c.carsImages || []).map((img) => ({
-        id: img.id,
-        source: img.source,
-        focalX: img.focalX,
-        focalY: img.focalY,
-      })),
+      carsImages: [...(c.carsImages || [])]
+        .sort((a, b) => Number(Boolean(b.isMain)) - Number(Boolean(a.isMain)) || a.id - b.id)
+        .map((img) => ({
+          id: img.id,
+          source: img.source,
+          isMain: Boolean(img.isMain),
+          focalX: img.focalX,
+          focalY: img.focalY,
+        })),
       user: c.user
         ? {
             id: c.user.id,
@@ -449,6 +457,101 @@ adminRouter.delete('/admin/users/:chatId/cars/:carId/images/:imageId', requireRo
       });
     }
     res.status(200).json(result);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// Поворот фото авто на 90/180/270° — admin|superadmin.
+adminRouter.post('/admin/cars/:carId/images/:imageId/rotate', requireRole(...ADMIN_LEVEL), async (req, res) => {
+  try {
+    const carId = Number(req.params.carId);
+    const imageId = Number(req.params.imageId);
+    const rawAngle = Number(req.body?.angle ?? 90);
+    const normAngle = ((rawAngle % 360) + 360) % 360;
+
+    if (!Number.isInteger(carId) || carId <= 0 || !Number.isInteger(imageId) || imageId <= 0) {
+      return res.status(400).json({error: 'Некорректные параметры фото или авто'});
+    }
+    if (![90, 180, 270].includes(normAngle)) {
+      return res.status(400).json({error: 'Допустимые углы поворота: 90, 180, 270'});
+    }
+
+    const [car, img] = await Promise.all([
+      Cars.findByPk(carId),
+      CarsImages.findOne({where: {id: imageId, carId}}),
+    ]);
+    if (!car) return res.status(404).json({error: 'Автомобиль не найден'});
+    if (!img) return res.status(404).json({error: 'Фото не найдено'});
+
+    const imagesDir = process.env.IMAGES_DIR;
+    if (!imagesDir) {
+      return res.status(500).json({error: 'Не настроена директория изображений'});
+    }
+
+    const oldFileName = path.basename(String(img.source || ''));
+    const oldPath = path.join(imagesDir, oldFileName);
+    if (!oldFileName || !fs.existsSync(oldPath)) {
+      return res.status(404).json({error: 'Исходный файл изображения не найден'});
+    }
+
+    const newFileName = `${crypto.randomUUID()}.webp`;
+    const newPath = path.join(imagesDir, newFileName);
+
+    await sharp(oldPath)
+      .rotate(normAngle)
+      .webp({quality: 90})
+      .toFile(newPath);
+
+    // Пересчитываем фокусную точку под новый поворот
+    const prevX = Number.isFinite(Number(img.focalX)) ? Number(img.focalX) : 50;
+    const prevY = Number.isFinite(Number(img.focalY)) ? Number(img.focalY) : 50;
+    let nextX = prevX;
+    let nextY = prevY;
+    if (normAngle === 90) {
+      nextX = 100 - prevY;
+      nextY = prevX;
+    } else if (normAngle === 180) {
+      nextX = 100 - prevX;
+      nextY = 100 - prevY;
+    } else if (normAngle === 270) {
+      nextX = prevY;
+      nextY = 100 - prevX;
+    }
+    nextX = Math.max(0, Math.min(100, Math.round(nextX)));
+    nextY = Math.max(0, Math.min(100, Math.round(nextY)));
+
+    await img.update({source: newFileName, focalX: nextX, focalY: nextY});
+    fs.promises.unlink(oldPath).catch(() => {});
+
+    const slug = buildCarSlug(car);
+    await logEvent(EVENT_TYPES.ADMIN_CAR_UPDATED, {
+      chatId: req.currentUser?.chatId ?? null,
+      payload: {
+        action: 'image_rotated',
+        targetChatId: String(car.chatId),
+        carId: car.id,
+        slug,
+        brand: car.brand,
+        model: car.model,
+        year: car.year || null,
+        number: car.number || null,
+        imageId: img.id,
+        angle: normAngle,
+      },
+    });
+
+    revalidateFrontends({paths: ['/cars', `/cars/${slug}`]}).catch(() => {});
+
+    return res.status(200).json({
+      image: {
+        id: img.id,
+        source: newFileName,
+        isMain: Boolean(img.isMain),
+        focalX: nextX,
+        focalY: nextY,
+      },
+    });
   } catch (err) {
     handleError(res, err);
   }
@@ -806,9 +909,23 @@ adminRouter.patch('/admin/cms/globals/:slug', requireRole(...CONTENT_LEVEL), asy
 });
 
 // Универсальная генерация / улучшение текста для WYSIWYG-редактора в админке
-adminRouter.post('/admin/ai/text', requireRole(...CONTENT_LEVEL), async (req, res) => {
+adminRouter.post('/admin/ai/text', requireRole(...CONTENT_LEVEL), aiLimiter, async (req, res) => {
+  const startedAt = Date.now();
+  const {mode, context, tone, prompt, currentText} = req.body || {};
+  const auditBase = {
+    endpoint: 'rich_text',
+    chatId: req.currentUser?.chatId ?? req.user?.chatId ?? null,
+    roles: req.currentUser?.roles || [],
+    ip: req.ip,
+    mode: mode || 'generate',
+    context: context || 'general',
+    tone: tone || 'club',
+    prompt: String(prompt || ''),
+    promptLen: String(prompt || '').trim().length,
+    currentTextLen: String(currentText || '').trim().length,
+  };
+
   try {
-    const {mode, context, tone, prompt, currentText} = req.body || {};
     const result = await generateRichText({
       mode,
       context,
@@ -816,13 +933,41 @@ adminRouter.post('/admin/ai/text', requireRole(...CONTENT_LEVEL), async (req, re
       prompt,
       currentText,
     });
-    return res.status(200).json(result);
+    logAiUsage({
+      ...auditBase,
+      status: 'ok',
+      model: result.model,
+      output: result.markdown,
+      outputLen: result.markdown.length,
+      usage: result.usage,
+      durationMs: Date.now() - startedAt,
+    }).catch(() => {});
+    return res.status(200).json({markdown: result.markdown, model: result.model});
   } catch (err) {
+    const code = err?.message || 'UPSTREAM_ERROR';
+    logAiUsage({
+      ...auditBase,
+      status: code === 'AI_OFF_TOPIC' ? 'refused' : 'error',
+      errorCode: code,
+      durationMs: Date.now() - startedAt,
+    }).catch(() => {});
+
     if (err.message === 'PROMPT_TOO_SHORT') {
       return res.status(400).json({error: 'Опишите задачу или тезисы (минимум 5 символов)'});
     }
     if (err.message === 'TEXT_TOO_SHORT') {
       return res.status(400).json({error: 'В редакторе пока нет текста для улучшения'});
+    }
+    if (err.message === 'INPUT_TOO_LONG') {
+      return res.status(400).json({error: 'Слишком длинный запрос (максимум 4000 символов)'});
+    }
+    if (err.message === 'TEXT_TOO_LONG') {
+      return res.status(400).json({error: 'Слишком большой исходный текст для обработки (максимум 15000 символов)'});
+    }
+    if (err.message === 'AI_OFF_TOPIC') {
+      return res.status(400).json({
+        error: 'ИИ-помощник предназначен только для текстов сайта VAGClub21 (генерация кода и сторонних задач отключена)',
+      });
     }
     if (err.message === 'AI_NOT_CONFIGURED') {
       return res.status(503).json({error: 'Сервис генерации текста не настроен на сервере'});
@@ -839,9 +984,24 @@ adminRouter.post('/admin/ai/text', requireRole(...CONTENT_LEVEL), async (req, re
 });
 
 // Генерация черновика статьи блога по тезисам через AgentNexus API
-adminRouter.post('/admin/blog/generate', requireRole(...CONTENT_LEVEL), async (req, res) => {
+adminRouter.post('/admin/blog/generate', requireRole(...CONTENT_LEVEL), aiLimiter, async (req, res) => {
+  const startedAt = Date.now();
+  const {brief, categoryTitle, tone, length, existingTitle} = req.body || {};
+  const auditBase = {
+    endpoint: 'blog_article',
+    chatId: req.currentUser?.chatId ?? req.user?.chatId ?? null,
+    roles: req.currentUser?.roles || [],
+    ip: req.ip,
+    mode: 'generate',
+    context: 'blog',
+    tone: tone || 'club',
+    length: length || 'medium',
+    categoryTitle: categoryTitle || null,
+    prompt: String(brief || ''),
+    promptLen: String(brief || '').trim().length,
+  };
+
   try {
-    const {brief, categoryTitle, tone, length, existingTitle} = req.body || {};
     const draft = await generateBlogArticle({
       brief,
       categoryTitle,
@@ -849,10 +1009,36 @@ adminRouter.post('/admin/blog/generate', requireRole(...CONTENT_LEVEL), async (r
       length,
       existingTitle,
     });
-    return res.status(200).json(draft);
+    logAiUsage({
+      ...auditBase,
+      status: 'ok',
+      model: draft.model,
+      output: `${draft.title}\n${draft.contentMarkdown}`,
+      outputLen: draft.contentMarkdown.length,
+      usage: draft.usage,
+      durationMs: Date.now() - startedAt,
+    }).catch(() => {});
+    const {usage: _usage, ...clientDraft} = draft;
+    return res.status(200).json(clientDraft);
   } catch (err) {
+    const code = err?.message || 'UPSTREAM_ERROR';
+    logAiUsage({
+      ...auditBase,
+      status: code === 'AI_OFF_TOPIC' ? 'refused' : 'error',
+      errorCode: code,
+      durationMs: Date.now() - startedAt,
+    }).catch(() => {});
+
     if (err.message === 'BRIEF_TOO_SHORT') {
       return res.status(400).json({error: 'Опишите тезисы подробнее (минимум 10 символов)'});
+    }
+    if (err.message === 'INPUT_TOO_LONG') {
+      return res.status(400).json({error: 'Слишком длинные тезисы (максимум 4000 символов)'});
+    }
+    if (err.message === 'AI_OFF_TOPIC') {
+      return res.status(400).json({
+        error: 'ИИ-помощник предназначен только для статей сайта VAGClub21 (генерация кода и сторонних задач отключена)',
+      });
     }
     if (err.message === 'AI_NOT_CONFIGURED') {
       return res.status(503).json({error: 'Сервис генерации статей не настроен на сервере'});

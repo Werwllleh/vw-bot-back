@@ -9,10 +9,13 @@ import {authenticateAccessToken} from "../services/auth.js";
 import {validateData} from "./protect.js";
 import {addCarImage} from "../services/cars.js";
 import {logEvent, EVENT_TYPES, buildCarSlug} from "../services/events.js";
+import {revalidateFrontends} from "../services/revalidate.js";
+import {uploadLimiter} from "../functions/rateLimit.js";
 
+const MAX_CAR_IMAGES = 6;
 const router = express.Router();
 
-router.post("/upload", authenticateAccessToken, async (req, res) => {
+router.post("/upload", uploadLimiter, authenticateAccessToken, async (req, res) => {
   try {
 
     const uploadDir = path.resolve(process.env.UPLOAD_DIR);
@@ -37,49 +40,24 @@ router.post("/upload", authenticateAccessToken, async (req, res) => {
     // Обработка: если массив — несколько файлов, если нет — один
     const filesArray = Array.isArray(files) ? files : [files];
 
-    const results = await Promise.all(
-      filesArray.map(async (file) => {
-        const { path, filename } = await fileProcessing(file);
-        return { filename, path };
-      })
-    );
+    // Проверяем существование сущностей, права и лимит ДО сохранения файлов на диск
+    let targetUser = null;
+    let targetCar = null;
 
     if (uploadCategory === 'avatar') {
-      const user = await Users.findOne({ where: { chatId } });
-      if (!user) {
+      targetUser = await Users.findOne({ where: { chatId } });
+      if (!targetUser) {
         return res.status(404).json({ message: "Пользователь не найден" });
       }
-      const uploaded = results.find((r) => r?.filename);
-      if (!uploaded?.filename) {
-        return res.status(400).json({ message: "Не удалось обработать аватар" });
-      }
-      if (user.avatarSource === 'custom' && user.avatar) {
-        removeFile(user.avatar, process.env.IMAGES_DIR);
-      }
-      await user.update({
-        avatar: uploaded.filename,
-        avatarSource: 'custom',
-      });
-      await logEvent(EVENT_TYPES.USER_UPDATED, {
-        chatId,
-        payload: { name: user.name || null, action: 'avatar_updated' },
-      });
-      return res.status(200).json({
-        message: "Аватар обновлён",
-        avatar: uploaded.filename,
-        files: results,
-      });
-    }
-
-    if (uploadCategory === 'car') {
+    } else if (uploadCategory === 'car') {
       if (!carId) {
         return res.status(400).json({ message: "Не указан ID автомобиля" });
       }
-      const car = await Cars.findOne({ where: { id: carId } });
-      if (!car) {
+      targetCar = await Cars.findOne({ where: { id: carId } });
+      if (!targetCar) {
         return res.status(404).json({ message: "Автомобиль не найден" });
       }
-      const isOwner = String(car.chatId) === String(chatId);
+      const isOwner = String(targetCar.chatId) === String(chatId);
       const isAdmin =
         String(process.env.ADMIN) === String(chatId) ||
         (Array.isArray(req.user?.roles) && req.user.roles.some((r) => r === 'ADMIN' || r === 'SUPERADMIN'));
@@ -88,6 +66,45 @@ router.post("/upload", authenticateAccessToken, async (req, res) => {
         return res.status(403).json({ message: "Нет прав на добавление фото к этому автомобилю" });
       }
 
+      const existingCount = await CarsImages.count({ where: { carId: targetCar.id } });
+      if (existingCount + filesArray.length > MAX_CAR_IMAGES) {
+        return res.status(400).json({
+          message: `Максимум ${MAX_CAR_IMAGES} фотографий для одного автомобиля`,
+        });
+      }
+    }
+
+    const results = await Promise.all(
+      filesArray.map(async (file) => {
+        const { path, filename } = await fileProcessing(file);
+        return { filename, path };
+      })
+    );
+
+    if (uploadCategory === 'avatar' && targetUser) {
+      const uploaded = results.find((r) => r?.filename);
+      if (!uploaded?.filename) {
+        return res.status(400).json({ message: "Не удалось обработать аватар" });
+      }
+      if (targetUser.avatarSource === 'custom' && targetUser.avatar) {
+        removeFile(targetUser.avatar, process.env.IMAGES_DIR);
+      }
+      await targetUser.update({
+        avatar: uploaded.filename,
+        avatarSource: 'custom',
+      });
+      await logEvent(EVENT_TYPES.USER_UPDATED, {
+        chatId,
+        payload: { name: targetUser.name || null, action: 'avatar_updated' },
+      });
+      return res.status(200).json({
+        message: "Аватар обновлён",
+        avatar: uploaded.filename,
+        files: results,
+      });
+    }
+
+    if (uploadCategory === 'car' && targetCar) {
       const focal = {
         focalX: req.body?.focalX,
         focalY: req.body?.focalY,
@@ -95,19 +112,19 @@ router.post("/upload", authenticateAccessToken, async (req, res) => {
 
       const uploadedCarImgs = results.filter(carImg => carImg?.filename);
       await Promise.all(
-        uploadedCarImgs.map(carImg => addCarImage(carId, carImg.filename, focal))
+        uploadedCarImgs.map(carImg => addCarImage(targetCar.id, carImg.filename, focal))
       );
 
       if (uploadedCarImgs.length) {
         await logEvent(EVENT_TYPES.CAR_UPDATED, {
           chatId,
           payload: {
-            carId: car.id,
-            slug: buildCarSlug(car),
-            brand: car.brand,
-            model: car.model,
-            year: car.year || null,
-            number: car.number || null,
+            carId: targetCar.id,
+            slug: buildCarSlug(targetCar),
+            brand: targetCar.brand,
+            model: targetCar.model,
+            year: targetCar.year || null,
+            number: targetCar.number || null,
             action: 'images_added',
             addedCount: uploadedCarImgs.length,
           },
@@ -262,6 +279,8 @@ router.post("/set-main-car-image", authenticateAccessToken, async (req, res) => 
       await CarsImages.update({ isMain: true }, { where: { id: targetImg.id }, transaction: t });
     });
 
+    revalidateFrontends({ paths: ['/cars', `/cars/${buildCarSlug(car)}`] }).catch(() => {});
+
     return res.status(200).json({
       message: "Главное фото обновлено",
       imageId: targetImg.id,
@@ -314,6 +333,8 @@ router.post("/set-car-image-focal", authenticateAccessToken, async (req, res) =>
     }
 
     await targetImg.update({ focalX: clampedX, focalY: clampedY });
+
+    revalidateFrontends({ paths: ['/cars', `/cars/${buildCarSlug(car)}`] }).catch(() => {});
 
     return res.status(200).json({
       message: "Кадр фото обновлён",

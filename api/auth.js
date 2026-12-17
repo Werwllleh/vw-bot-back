@@ -5,7 +5,13 @@ import {Op} from "sequelize";
 import {AuthDataValidator} from "@telegram-auth/server";
 import {objectToAuthDataMap} from "@telegram-auth/server/utils";
 import {authenticateAccessToken, generateAccessToken, generateRefreshToken, verifyToken} from "../services/auth.js" ;
-import {authLimiter} from "../functions/rateLimit.js";
+import {authLimiter, registerChallengeLimiter, registerLimiter} from "../functions/rateLimit.js";
+import {
+  isDisposableEmail,
+  issueRegisterChallenge,
+  verifyEmailDomainMx,
+  verifyRegisterChallenge,
+} from "../services/register-guard.js";
 import {Users, Roles, UserRoles, PasswordResetTokens} from "../models.js";
 import {ROLES} from "../services/roles.js";
 import {randomColor} from "../functions/randomColor.js";
@@ -119,10 +125,39 @@ router.post('/auth/login', authLimiter, async (req, res) => {
   }
 });
 
-// Регистрация по Email + Пароль
-router.post('/auth/register-credentials', authLimiter, async (req, res) => {
+// Невидимый challenge-токен для защиты формы регистрации от ботов
+router.get('/auth/register-challenge', registerChallengeLimiter, (req, res) => {
   try {
-    const { name, email, password } = req.body || {};
+    const challenge = issueRegisterChallenge();
+    res.set('Cache-Control', 'no-store');
+    return res.status(200).json(challenge);
+  } catch (err) {
+    console.error('Error issuing register challenge:', err);
+    return res.status(500).json({ error: 'Не удалось инициализировать проверку безопасности' });
+  }
+});
+
+// Регистрация по Email + Пароль
+router.post('/auth/register-credentials', registerLimiter, async (req, res) => {
+  try {
+    const {
+      name,
+      email,
+      password,
+      website,
+      challengeToken,
+      challengeSolution,
+    } = req.body || {};
+
+    // 1. Невидимая антибот-проверка (honeypot + HMAC + timing + SHA-256 PoW)
+    const guardCheck = verifyRegisterChallenge({
+      token: challengeToken,
+      solution: challengeSolution,
+      honeypot: website,
+    });
+    if (!guardCheck.ok) {
+      return res.status(400).json({ error: guardCheck.message, code: guardCheck.code });
+    }
 
     const trimmedName = name?.trim();
     const normalizedEmail = email?.trim()?.toLowerCase();
@@ -136,8 +171,23 @@ router.post('/auth/register-credentials', authLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Некорректный адрес электронной почты' });
     }
 
-    if (!password || password.length < 6) {
-      return res.status(400).json({ error: 'Пароль должен быть не менее 6 символов' });
+    // 2. Запрет одноразовых (временных) почтовых сервисов
+    if (isDisposableEmail(normalizedEmail)) {
+      return res.status(400).json({
+        error: 'Регистрация на временную (одноразовую) почту запрещена. Используйте постоянный email.',
+      });
+    }
+
+    // 3. Проверка существования почтового домена (MX / A DNS)
+    const mxCheck = await verifyEmailDomainMx(normalizedEmail);
+    if (!mxCheck.ok) {
+      return res.status(400).json({
+        error: 'Почтовый домен не найден или не принимает письма. Проверьте адрес электронной почты.',
+      });
+    }
+
+    if (!password || password.length < 8) {
+      return res.status(400).json({ error: 'Пароль должен быть не менее 8 символов' });
     }
 
     const existingUser = await Users.findOne({ where: { email: normalizedEmail } });
@@ -267,8 +317,8 @@ router.post('/auth/set-credentials', authenticateAccessToken, async (req, res) =
       return res.status(400).json({ error: 'Некорректный адрес электронной почты' });
     }
 
-    if (!password || password.length < 6) {
-      return res.status(400).json({ error: 'Пароль должен быть не менее 6 символов' });
+    if (!password || password.length < 8) {
+      return res.status(400).json({ error: 'Пароль должен быть не менее 8 символов' });
     }
 
     const user = await Users.findOne({ where: { chatId } });
@@ -498,8 +548,8 @@ router.post('/auth/reset-password', authLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Токен сброса пароля не передан' });
     }
 
-    if (!password || password.length < 6) {
-      return res.status(400).json({ error: 'Пароль должен быть не менее 6 символов' });
+    if (!password || password.length < 8) {
+      return res.status(400).json({ error: 'Пароль должен быть не менее 8 символов' });
     }
 
     const resetToken = await PasswordResetTokens.findOne({

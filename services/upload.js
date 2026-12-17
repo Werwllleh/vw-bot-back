@@ -110,8 +110,13 @@ export const optimizeImageToWebp = async (inputPath, outputPath, opts = {}) => {
       .toFile(outputPath);
 
   if (isHeicExt) {
-    const decoded = await convertHeicToBuffer(inputPath);
-    return processSharp(decoded);
+    try {
+      const decoded = await convertHeicToBuffer(inputPath);
+      return await processSharp(decoded);
+    } catch (heicErr) {
+      logger('heic-convert не смог декодировать файл, пробуем sharp напрямую', heicErr);
+      return await processSharp(inputPath);
+    }
   }
 
   try {
