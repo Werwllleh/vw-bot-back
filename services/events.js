@@ -21,6 +21,7 @@ export const EVENT_TYPES = {
   COMPANY_ATTACH_REQUESTED: 'company_attach_requested',
   ADMIN_COMPANY_ATTACH_REJECTED: 'admin_company_attach_rejected',
   ADMIN_AI_USED: 'admin_ai_used',
+  ADMIN_MEET_NOTIFIED: 'admin_meet_notified',
 };
 
 const normalizeComparable = (val) => {

@@ -42,7 +42,8 @@
     "pg": "^8.22.0",
     "sequelize": "6.37.8",
     "sharp": "^0.35.2",
-    "uuid": "^14.0.1"
+    "uuid": "^14.0.1",
+    "web-push": "^4.0.0"
   },
   "allowScripts": {
     "sharp@0.33.5": true,

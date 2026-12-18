@@ -14,6 +14,7 @@ import partnersRouter from './api/partners.js';
 import cmsRouter from "./api/cms.js";
 import protectRouter from './api/protect.js';
 import adminRouter from './api/admin.js';
+import {notificationsRouter} from './api/notifications.js';
 import {apiLimiter} from './functions/rateLimit.js';
 
 import logger from './functions/logger.js';
@@ -88,6 +89,7 @@ app.use("/api", userRouter);
 app.use("/api", uploadRouter);
 app.use("/api", partnersRouter);
 app.use("/api", cmsRouter);
+app.use("/api", notificationsRouter);
 
 app.use('/api', authenticateAccessToken, protectRouter);
 

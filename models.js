@@ -15,6 +15,7 @@ export const Users = sequelize.define('users', {
   color: {type: DataTypes.STRING, allowNull: false},
   banned: {type: DataTypes.BOOLEAN, defaultValue: false},
   banReason: {type: DataTypes.STRING, allowNull: true},
+  notifyMeetTelegram: {type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false},
 }, {
   timestamps: true
 });
@@ -394,3 +395,23 @@ CompanyAttachRequests.belongsTo(Users, {
   foreignKey: 'userId',
   as: 'user',
 });
+
+export const PushSubscriptions = sequelize.define(
+  'push_subscriptions',
+  {
+    id: {type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true},
+    endpoint: {type: DataTypes.TEXT, allowNull: false, unique: true},
+    p256dh: {type: DataTypes.TEXT, allowNull: false},
+    auth: {type: DataTypes.TEXT, allowNull: false},
+    chatId: {type: DataTypes.BIGINT, allowNull: true},
+    userAgent: {type: DataTypes.STRING(300), allowNull: true},
+  },
+  {
+    tableName: 'push_subscriptions',
+    timestamps: true,
+    indexes: [
+      {fields: ['chatId']},
+      {fields: ['createdAt']},
+    ],
+  },
+);

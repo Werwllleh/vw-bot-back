@@ -32,6 +32,7 @@ import {Op} from 'sequelize';
 import {Users, Cars, CarsImages, Roles} from '../models.js';
 import {CMS_API} from '../utils/consts.js';
 import {generateBlogArticle, generateRichText, logAiUsage} from '../services/blog-ai.js';
+import {broadcastMeetNotification, getMeetNotificationStats} from '../services/notifications.js';
 import {aiLimiter} from '../functions/rateLimit.js';
 
 export const adminRouter = express.Router();
@@ -89,18 +90,19 @@ adminRouter.get('/admin/stats', requireRole(...CONTENT_LEVEL), async (req, res) 
     const internalToken = await generateInternalAdminToken(
       req.currentUser?.roles?.includes(ROLES.SUPERADMIN) ? ROLES.SUPERADMIN : ROLES.ADMIN
     );
-    const [users, cars, partners, pendingAttachRequests, cmsRes] = await Promise.all([
+    const [users, cars, partners, pendingAttachRequests, notifications, cmsRes] = await Promise.all([
       Users.count(),
       Cars.count(),
       getPartnersCount(),
       getPendingAttachRequestsCount(),
+      getMeetNotificationStats().catch(() => null),
       fetch(`${CMS_API}/api/admin-cms/stats`, {
         headers: { Authorization: `Bearer ${internalToken}` },
       })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
     ]);
-    res.status(200).json({users, cars, partners, pendingAttachRequests, cms: cmsRes});
+    res.status(200).json({users, cars, partners, pendingAttachRequests, notifications, cms: cmsRes});
   } catch (err) {
     handleError(res, err);
   }
@@ -1055,6 +1057,63 @@ adminRouter.post('/admin/blog/generate', requireRole(...CONTENT_LEVEL), aiLimite
     return res.status(502).json({
       error: upstreamMsg || 'Не удалось сгенерировать статью, попробуйте позже',
     });
+  }
+});
+
+// Статистика подписчиков на уведомления о встречах
+adminRouter.get('/admin/meet/notifications/stats', requireRole(...CONTENT_LEVEL), async (req, res) => {
+  try {
+    const stats = await getMeetNotificationStats();
+    return res.status(200).json(stats);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// Рассылка уведомлений о встрече (Web Push и/или Telegram)
+adminRouter.post('/admin/meet/notifications/send', requireRole(...CONTENT_LEVEL), async (req, res) => {
+  try {
+    const {
+      title,
+      body,
+      url = '/meet',
+      channels = {webPush: true, telegram: true},
+      testOnly = false,
+      adminEndpoint = null,
+    } = req.body || {};
+
+    if (!channels?.webPush && !channels?.telegram) {
+      return res.status(400).json({error: 'Выберите хотя бы один канал рассылки'});
+    }
+
+    const result = await broadcastMeetNotification({
+      title,
+      body,
+      url,
+      channels,
+      testOnly: Boolean(testOnly),
+      adminChatId: req.currentUser?.chatId ?? null,
+      adminEndpoint,
+    });
+
+    if (!testOnly) {
+      await logEvent(EVENT_TYPES.ADMIN_MEET_NOTIFIED, {
+        chatId: req.currentUser?.chatId ?? null,
+        payload: {
+          title: String(title || '').trim().slice(0, 120),
+          url,
+          webPush: result.webPush,
+          telegram: result.telegram,
+        },
+      });
+    }
+
+    return res.status(200).json(result);
+  } catch (err) {
+    if (err.message === 'INVALID_NOTIFICATION_CONTENT') {
+      return res.status(400).json({error: 'Заполните заголовок и текст уведомления'});
+    }
+    handleError(res, err);
   }
 });
 
