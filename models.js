@@ -415,3 +415,22 @@ export const PushSubscriptions = sequelize.define(
     ],
   },
 );
+
+export const BlogPostViews = sequelize.define(
+  'blog_post_views',
+  {
+    id: {type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true},
+    slug: {type: DataTypes.STRING(200), allowNull: false},
+    visitorHash: {type: DataTypes.STRING(64), allowNull: false},
+    viewDate: {type: DataTypes.DATEONLY, allowNull: false},
+  },
+  {
+    tableName: 'blog_post_views',
+    timestamps: true,
+    updatedAt: false,
+    indexes: [
+      {unique: true, fields: ['slug', 'visitorHash', 'viewDate']},
+      {fields: ['slug']},
+    ],
+  },
+);

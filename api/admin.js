@@ -33,6 +33,7 @@ import {Users, Cars, CarsImages, Roles} from '../models.js';
 import {CMS_API} from '../utils/consts.js';
 import {generateBlogArticle, generateRichText, logAiUsage} from '../services/blog-ai.js';
 import {broadcastMeetNotification, getMeetNotificationStats} from '../services/notifications.js';
+import {getAllBlogViewsMap} from '../services/blog-views.js';
 import {aiLimiter} from '../functions/rateLimit.js';
 
 export const adminRouter = express.Router();
@@ -1057,6 +1058,16 @@ adminRouter.post('/admin/blog/generate', requireRole(...CONTENT_LEVEL), aiLimite
     return res.status(502).json({
       error: upstreamMsg || 'Не удалось сгенерировать статью, попробуйте позже',
     });
+  }
+});
+
+// Счётчики просмотров статей блога для админки
+adminRouter.get('/admin/blog/views', requireRole(...CONTENT_LEVEL), async (req, res) => {
+  try {
+    const views = await getAllBlogViewsMap();
+    return res.status(200).json({views});
+  } catch (err) {
+    handleError(res, err);
   }
 });
 
