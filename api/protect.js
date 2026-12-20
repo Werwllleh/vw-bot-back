@@ -1,8 +1,9 @@
 import express from "express";
-import {authenticateAccessToken, verifyToken} from "../services/auth.js";
+import {authenticateAccessToken, generateAccessToken, generateRefreshToken, verifyToken} from "../services/auth.js";
 import {getUserInfo} from "../services/users.js";
 import {getUserCompanyInfo} from "../services/cms.js";
 import {getUserWithRoles} from "../services/roles.js";
+import {clearAuthCookies, resolveSessionUser, setAuthCookies} from "./auth.js";
 
 
 export const protectRouter = express.Router();
@@ -45,10 +46,32 @@ protectRouter.post('/protect/user', async (req, res) => {
   const hashData = await validateData(req, res);
   if (!hashData) return;
 
-  const userData = await getUserInfo(hashData.chatId);
+  let activeChatId = hashData.chatId;
+  let userData = await getUserInfo(activeChatId);
 
   if (!userData) {
-    return res.status(404).json({error: 'User not found'});
+    const { user: resolvedUser, migrated } = await resolveSessionUser(hashData);
+    if (resolvedUser && migrated) {
+      activeChatId = Number(resolvedUser.chatId);
+      userData = await getUserInfo(activeChatId);
+      if (userData) {
+        const nextPayload = {
+          chatId: activeChatId,
+          photo: hashData.photo,
+          email: resolvedUser.email || hashData.email,
+        };
+        const [newAccessToken, newRefreshToken] = await Promise.all([
+          generateAccessToken(nextPayload),
+          generateRefreshToken(nextPayload),
+        ]);
+        setAuthCookies(res, { accessToken: newAccessToken, refreshToken: newRefreshToken });
+      }
+    }
+  }
+
+  if (!userData) {
+    clearAuthCookies(res);
+    return res.status(401).json({error: 'User not found'});
   }
 
   let userCompanies = []
@@ -66,7 +89,7 @@ protectRouter.post('/protect/user', async (req, res) => {
     }
   }
 
-  const rolesInfo = await getUserWithRoles(hashData.chatId);
+  const rolesInfo = await getUserWithRoles(activeChatId);
 
   const publicApiBase = `${process.env.URL_FRONT || 'https://vagclub21.ru'}/api`;
   let resolvedPhoto = hashData.photo || null;

@@ -1,6 +1,27 @@
 import {Cars, CarsImages, Users} from "../models.js";
 import {getRandomItems} from "../utils/utils.js";
 
+const LAT_TO_CYR_PLATE = {
+  A: 'А',
+  B: 'В',
+  E: 'Е',
+  K: 'К',
+  M: 'М',
+  H: 'Н',
+  O: 'О',
+  P: 'Р',
+  C: 'С',
+  T: 'Т',
+  Y: 'У',
+  X: 'Х',
+};
+
+export const normalizeCarNumber = (value) =>
+  String(value || '')
+    .toUpperCase()
+    .replace(/[\s-]+/g, '')
+    .replace(/[ABEKMHOPCTYX]/g, (ch) => LAT_TO_CYR_PLATE[ch] || ch);
+
 export const addUserCar = async (chatId, data) => {
   if (!data) throw new Error("Нет данных для добавления автомобиля");
 
@@ -8,7 +29,7 @@ export const addUserCar = async (chatId, data) => {
     brand: data.brand,
     model: data.model,
     year: parseInt(data.year),
-    number: data.number.trim().toUpperCase(),
+    number: normalizeCarNumber(data.number),
     note: data.note?.trim(),
     drive2: data.drive2?.trim(),
     chatId,
@@ -18,8 +39,9 @@ export const addUserCar = async (chatId, data) => {
 export const getUserCar = async (number, carId) => {
 
   if (number) {
+    const normalizedNumber = normalizeCarNumber(number);
     return await Cars.findOne({
-      where: {number},
+      where: {number: normalizedNumber},
       include: [
         {
           model: Users,
@@ -89,11 +111,12 @@ export const updateUserCar = async (carId, data) => {
 
   if (!car) throw new Error("Автомобиль не найден");
 
-  if (data.number !== car.number) {
-    const checkCar = await getUserCar(data.number);
+  const normalizedNumber = data.number ? normalizeCarNumber(data.number) : car.number;
+  if (normalizedNumber !== car.number) {
+    const checkCar = await getUserCar(normalizedNumber);
 
     if (!checkCar) {
-      await car.update({number: data.number.trim()});
+      await car.update({number: normalizedNumber});
     } else {
       throw new Error("Данный номер зарегистрирован");
     }

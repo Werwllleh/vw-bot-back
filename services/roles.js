@@ -1,4 +1,5 @@
 import {Op} from 'sequelize';
+import {normalizeCarNumber} from './cars.js';
 import sequelize from '../db.js';
 import {Roles, UserRoles, Users, UserCompanies, Cars, CarsImages} from '../models.js';
 import {deleteFile} from './upload.js';
@@ -247,7 +248,7 @@ export const updateUserCarAdmin = async (chatId, carId, data = {}) => {
   if (typeof data.brand === 'string' && data.brand.trim()) patch.brand = data.brand.trim();
   if (typeof data.model === 'string' && data.model.trim()) patch.model = data.model.trim();
   if (data.year !== undefined) patch.year = data.year === '' || data.year === null ? null : String(data.year).trim();
-  if (typeof data.number === 'string') patch.number = data.number.trim() || null;
+  if (typeof data.number === 'string') patch.number = normalizeCarNumber(data.number) || null;
   if (typeof data.note === 'string') patch.note = data.note.trim() || null;
   if (typeof data.drive2 === 'string') patch.drive2 = data.drive2.trim() || null;
 

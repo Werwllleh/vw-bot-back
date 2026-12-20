@@ -24,6 +24,12 @@ import {
   rejectAttachRequest,
   getPendingAttachRequestsCount,
 } from '../services/companies.js';
+import {
+  listCarTransferRequests,
+  approveCarTransferRequest,
+  rejectCarTransferRequest,
+  getPendingCarTransferRequestsCount,
+} from '../services/car-transfer-requests.js';
 import {getPartnersCount, getUserCompanyInfo} from '../services/cms.js';
 import {listEvents, logEvent, EVENT_TYPES, buildChanges, buildCarSlug} from '../services/events.js';
 import {fileProcessing} from '../services/upload.js';
@@ -34,6 +40,7 @@ import {CMS_API} from '../utils/consts.js';
 import {generateBlogArticle, generateRichText, logAiUsage} from '../services/blog-ai.js';
 import {broadcastMeetNotification, getMeetNotificationStats} from '../services/notifications.js';
 import {getAllBlogViewsMap} from '../services/blog-views.js';
+import {getAllPartnersStatsMap, getPartnerDetailedStats} from '../services/partner-stats.js';
 import {aiLimiter} from '../functions/rateLimit.js';
 
 export const adminRouter = express.Router();
@@ -91,11 +98,12 @@ adminRouter.get('/admin/stats', requireRole(...CONTENT_LEVEL), async (req, res) 
     const internalToken = await generateInternalAdminToken(
       req.currentUser?.roles?.includes(ROLES.SUPERADMIN) ? ROLES.SUPERADMIN : ROLES.ADMIN
     );
-    const [users, cars, partners, pendingAttachRequests, notifications, cmsRes] = await Promise.all([
+    const [users, cars, partners, pendingAttachRequests, pendingCarTransferRequests, notifications, cmsRes] = await Promise.all([
       Users.count(),
       Cars.count(),
       getPartnersCount(),
       getPendingAttachRequestsCount(),
+      getPendingCarTransferRequestsCount(),
       getMeetNotificationStats().catch(() => null),
       fetch(`${CMS_API}/api/admin-cms/stats`, {
         headers: { Authorization: `Bearer ${internalToken}` },
@@ -103,7 +111,7 @@ adminRouter.get('/admin/stats', requireRole(...CONTENT_LEVEL), async (req, res) 
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
     ]);
-    res.status(200).json({users, cars, partners, pendingAttachRequests, notifications, cms: cmsRes});
+    res.status(200).json({users, cars, partners, pendingAttachRequests, pendingCarTransferRequests, notifications, cms: cmsRes});
   } catch (err) {
     handleError(res, err);
   }
@@ -727,6 +735,58 @@ adminRouter.post('/admin/company-attach-requests/:id/reject', requireRole(...ADM
   }
 });
 
+// Заявки на перенос автомобилей — admin|superadmin.
+adminRouter.get('/admin/car-transfer-requests', requireRole(...ADMIN_LEVEL), async (req, res) => {
+  try {
+    const status = req.query.status || 'pending';
+    const requests = await listCarTransferRequests({status});
+    res.status(200).json({requests});
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+adminRouter.post('/admin/car-transfer-requests/:id/approve', requireRole(...ADMIN_LEVEL), async (req, res) => {
+  try {
+    const request = await approveCarTransferRequest({
+      requestId: req.params.id,
+      adminChatId: req.currentUser?.chatId ?? null,
+    });
+    res.status(200).json({request});
+  } catch (err) {
+    const map = {
+      INVALID_REQUEST_ID: [400, 'Некорректный ID заявки'],
+      REQUEST_NOT_FOUND: [404, 'Заявка не найдена'],
+      REQUEST_ALREADY_RESOLVED: [409, 'Заявка уже обработана'],
+      CAR_NOT_FOUND: [404, 'Автомобиль не найден'],
+      REQUESTER_NOT_FOUND: [404, 'Пользователь-заявитель не найден'],
+    };
+    const mapped = map[err?.message];
+    if (mapped) return res.status(mapped[0]).json({error: mapped[1]});
+    handleError(res, err);
+  }
+});
+
+adminRouter.post('/admin/car-transfer-requests/:id/reject', requireRole(...ADMIN_LEVEL), async (req, res) => {
+  try {
+    const request = await rejectCarTransferRequest({
+      requestId: req.params.id,
+      adminChatId: req.currentUser?.chatId ?? null,
+      rejectReason: req.body?.rejectReason,
+    });
+    res.status(200).json({request});
+  } catch (err) {
+    const map = {
+      INVALID_REQUEST_ID: [400, 'Некорректный ID заявки'],
+      REQUEST_NOT_FOUND: [404, 'Заявка не найдена'],
+      REQUEST_ALREADY_RESOLVED: [409, 'Заявка уже обработана'],
+    };
+    const mapped = map[err?.message];
+    if (mapped) return res.status(mapped[0]).json({error: mapped[1]});
+    handleError(res, err);
+  }
+});
+
 // ================= CMS ADMIN GATEWAY =================
 const CONTENT_CMS_COLLECTIONS = new Set([
   'blog_posts',
@@ -1071,6 +1131,31 @@ adminRouter.get('/admin/blog/views', requireRole(...CONTENT_LEVEL), async (req, 
   }
 });
 
+// Статистика просмотров и переходов всех партнёров (для /admin/partners)
+adminRouter.get('/admin/partners/stats', requireRole(...CONTENT_LEVEL), async (req, res) => {
+  try {
+    const days = req.query.days ?? 30;
+    const data = await getAllPartnersStatsMap({days});
+    return res.status(200).json(data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// Детальная статистика конкретного партнёра (по slug)
+adminRouter.get('/admin/partners/:slug/stats', requireRole(...CONTENT_LEVEL), async (req, res) => {
+  try {
+    const days = req.query.days ?? 30;
+    const data = await getPartnerDetailedStats({slug: req.params.slug, days});
+    return res.status(200).json(data);
+  } catch (err) {
+    if (err.message === 'INVALID_SLUG') {
+      return res.status(400).json({error: 'Некорректный slug партнёра'});
+    }
+    handleError(res, err);
+  }
+});
+
 // Статистика подписчиков на уведомления о встречах
 adminRouter.get('/admin/meet/notifications/stats', requireRole(...CONTENT_LEVEL), async (req, res) => {
   try {
@@ -1081,19 +1166,19 @@ adminRouter.get('/admin/meet/notifications/stats', requireRole(...CONTENT_LEVEL)
   }
 });
 
-// Рассылка уведомлений о встрече (Web Push и/или Telegram)
+// Рассылка уведомлений о встрече (Web Push, Telegram и/или Email)
 adminRouter.post('/admin/meet/notifications/send', requireRole(...CONTENT_LEVEL), async (req, res) => {
   try {
     const {
       title,
       body,
       url = '/meet',
-      channels = {webPush: true, telegram: true},
+      channels = {webPush: true, telegram: true, email: false},
       testOnly = false,
       adminEndpoint = null,
     } = req.body || {};
 
-    if (!channels?.webPush && !channels?.telegram) {
+    if (!channels?.webPush && !channels?.telegram && !channels?.email) {
       return res.status(400).json({error: 'Выберите хотя бы один канал рассылки'});
     }
 
@@ -1115,6 +1200,7 @@ adminRouter.post('/admin/meet/notifications/send', requireRole(...CONTENT_LEVEL)
           url,
           webPush: result.webPush,
           telegram: result.telegram,
+          email: result.email,
         },
       });
     }

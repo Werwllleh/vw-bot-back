@@ -47,7 +47,7 @@ const sessionMarkerCookieOptions = {
   maxAge: 30 * 24 * 60 * 60 * 1000,
 };
 
-const setAuthCookies = (res, { accessToken, refreshToken } = {}) => {
+export const setAuthCookies = (res, { accessToken, refreshToken } = {}) => {
   if (refreshToken) {
     res.cookie('refreshToken', refreshToken, refreshCookieOptions);
   }
@@ -57,10 +57,32 @@ const setAuthCookies = (res, { accessToken, refreshToken } = {}) => {
   res.cookie('auth', '1', sessionMarkerCookieOptions);
 };
 
-const clearAuthCookies = (res) => {
+export const clearAuthCookies = (res) => {
   res.cookie('refreshToken', '', { ...baseCookieOptions, expires: new Date(0) });
   res.cookie('accessToken', '', { ...baseCookieOptions, expires: new Date(0) });
   res.cookie('auth', '', { ...baseCookieOptions, httpOnly: false, expires: new Date(0) });
+};
+
+// Поиск актуального пользователя по токену (если профили были объединены,
+// старый chatId заменяется на актуальный по email).
+export const resolveSessionUser = async (decoded) => {
+  if (!decoded) return { user: null, migrated: false };
+  if (decoded.chatId != null) {
+    const byChat = await Users.findOne({
+      where: { chatId: decoded.chatId },
+      attributes: ['id', 'chatId', 'email'],
+    });
+    if (byChat) return { user: byChat, migrated: false };
+  }
+  const normalizedEmail = String(decoded.email || '').trim().toLowerCase();
+  if (normalizedEmail) {
+    const byEmail = await Users.findOne({
+      where: { email: normalizedEmail },
+      attributes: ['id', 'chatId', 'email'],
+    });
+    if (byEmail) return { user: byEmail, migrated: true };
+  }
+  return { user: null, migrated: false };
 };
 
 router.post('/auth/login', authLimiter, async (req, res) => {
@@ -369,9 +391,18 @@ router.post('/auth/refresh-token', authLimiter, async (req, res) => {
 
     // Проверка Refresh Token
     const decoded = await verifyToken(refreshToken);
+    const { user } = await resolveSessionUser(decoded);
+    if (!user) {
+      clearAuthCookies(res);
+      return res.status(401).json({error: 'User not found'});
+    }
 
-    // Ротация: только полезная нагрузка, без служебных полей старого токена (iat/exp)
-    const payload = {chatId: decoded.chatId, photo: decoded.photo, email: decoded.email};
+    // Ротация: только полезная нагрузка с актуальным chatId/email, без служебных полей (iat/exp)
+    const payload = {
+      chatId: Number(user.chatId),
+      photo: decoded.photo,
+      email: user.email || decoded.email,
+    };
 
     // Создание новых токенов (ротация refresh)
     const accessToken = await generateAccessToken(payload);
@@ -398,12 +429,22 @@ router.post('/auth/access-token', authLimiter, async (req, res) => {
 
     // Проверка Refresh Token
     const decoded = await verifyToken(refreshToken);
+    const { user, migrated } = await resolveSessionUser(decoded);
+    if (!user) {
+      clearAuthCookies(res);
+      return res.status(401).json({error: 'User not found'});
+    }
 
-    // Создание нового access-токена
-    const payload = {chatId: decoded.chatId, photo: decoded.photo, email: decoded.email};
+    // Создание нового access-токена (при слиянии профилей обновляем и refreshToken)
+    const payload = {
+      chatId: Number(user.chatId),
+      photo: decoded.photo,
+      email: user.email || decoded.email,
+    };
     const accessToken = await generateAccessToken(payload);
+    const newRefreshToken = migrated ? await generateRefreshToken(payload) : undefined;
 
-    setAuthCookies(res, { accessToken });
+    setAuthCookies(res, { accessToken, refreshToken: newRefreshToken });
 
     return res.status(200).json({accessToken});
   } catch (err) {

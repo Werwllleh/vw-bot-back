@@ -16,6 +16,7 @@ export const Users = sequelize.define('users', {
   banned: {type: DataTypes.BOOLEAN, defaultValue: false},
   banReason: {type: DataTypes.STRING, allowNull: true},
   notifyMeetTelegram: {type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false},
+  notifyMeetEmail: {type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false},
 }, {
   timestamps: true
 });
@@ -396,6 +397,77 @@ CompanyAttachRequests.belongsTo(Users, {
   as: 'user',
 });
 
+export const CarTransferRequests = sequelize.define(
+  'car_transfer_requests',
+  {
+    id: {type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true},
+    carId: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: {
+        model: Cars,
+        key: 'id',
+      },
+      onUpdate: 'CASCADE',
+      onDelete: 'CASCADE',
+    },
+    requesterChatId: {
+      type: DataTypes.BIGINT,
+      allowNull: false,
+      references: {
+        model: Users,
+        key: 'chatId',
+      },
+      onUpdate: 'CASCADE',
+      onDelete: 'CASCADE',
+    },
+    currentOwnerChatId: {
+      type: DataTypes.BIGINT,
+      allowNull: false,
+    },
+    carNumber: {type: DataTypes.STRING(32), allowNull: false},
+    carTitle: {type: DataTypes.STRING(255), allowNull: true},
+    status: {type: DataTypes.STRING(24), allowNull: false, defaultValue: 'pending'},
+    comment: {type: DataTypes.TEXT, allowNull: false},
+    rejectReason: {type: DataTypes.TEXT, allowNull: true},
+    ownerNotified: {type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false},
+    reviewedBy: {type: DataTypes.BIGINT, allowNull: true},
+    reviewedAt: {type: DataTypes.DATE, allowNull: true},
+  },
+  {
+    tableName: 'car_transfer_requests',
+    timestamps: true,
+    indexes: [
+      {fields: ['status', 'createdAt']},
+      {fields: ['carId', 'status']},
+      {fields: ['requesterChatId', 'carId', 'status']},
+    ],
+  },
+);
+
+Cars.hasMany(CarTransferRequests, {
+  foreignKey: 'carId',
+  as: 'transferRequests',
+  onDelete: 'CASCADE',
+});
+
+CarTransferRequests.belongsTo(Cars, {
+  foreignKey: 'carId',
+  as: 'car',
+});
+
+CarTransferRequests.belongsTo(Users, {
+  foreignKey: 'requesterChatId',
+  targetKey: 'chatId',
+  as: 'requester',
+});
+
+CarTransferRequests.belongsTo(Users, {
+  foreignKey: 'currentOwnerChatId',
+  targetKey: 'chatId',
+  as: 'currentOwner',
+});
+
 export const PushSubscriptions = sequelize.define(
   'push_subscriptions',
   {
@@ -431,6 +503,45 @@ export const BlogPostViews = sequelize.define(
     indexes: [
       {unique: true, fields: ['slug', 'visitorHash', 'viewDate']},
       {fields: ['slug']},
+    ],
+  },
+);
+
+export const PartnerViews = sequelize.define(
+  'partner_views',
+  {
+    id: {type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true},
+    slug: {type: DataTypes.STRING(200), allowNull: false},
+    visitorHash: {type: DataTypes.STRING(64), allowNull: false},
+    viewDate: {type: DataTypes.DATEONLY, allowNull: false},
+  },
+  {
+    tableName: 'partner_views',
+    timestamps: true,
+    updatedAt: false,
+    indexes: [
+      {unique: true, fields: ['slug', 'visitorHash', 'viewDate']},
+      {fields: ['slug', 'viewDate']},
+    ],
+  },
+);
+
+export const PartnerClicks = sequelize.define(
+  'partner_clicks',
+  {
+    id: {type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true},
+    slug: {type: DataTypes.STRING(200), allowNull: false},
+    target: {type: DataTypes.STRING(40), allowNull: false},
+    visitorHash: {type: DataTypes.STRING(64), allowNull: false},
+    clickDate: {type: DataTypes.DATEONLY, allowNull: false},
+  },
+  {
+    tableName: 'partner_clicks',
+    timestamps: true,
+    updatedAt: false,
+    indexes: [
+      {fields: ['slug', 'clickDate']},
+      {fields: ['slug', 'target']},
     ],
   },
 );

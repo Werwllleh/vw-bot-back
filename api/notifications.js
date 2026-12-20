@@ -68,7 +68,7 @@ notificationsRouter.post('/notifications/push/unsubscribe', async (req, res) => 
   }
 });
 
-// Настройки уведомлений пользователя (галочка «Уведомлять в Telegram»)
+// Настройки уведомлений пользователя (Telegram и Email)
 notificationsRouter.patch('/notifications/preferences', authenticateAccessToken, async (req, res) => {
   try {
     const chatId = req.user?.chatId;
@@ -76,9 +76,25 @@ notificationsRouter.patch('/notifications/preferences', authenticateAccessToken,
       return res.status(401).json({error: 'Не авторизован'});
     }
 
-    const {notifyMeetTelegram} = req.body || {};
-    if (typeof notifyMeetTelegram !== 'boolean') {
-      return res.status(400).json({error: 'Поле notifyMeetTelegram должно быть булевым'});
+    const {notifyMeetTelegram, notifyMeetEmail} = req.body || {};
+    const updates = {};
+
+    if (notifyMeetTelegram !== undefined) {
+      if (typeof notifyMeetTelegram !== 'boolean') {
+        return res.status(400).json({error: 'Поле notifyMeetTelegram должно быть булевым'});
+      }
+      updates.notifyMeetTelegram = notifyMeetTelegram;
+    }
+
+    if (notifyMeetEmail !== undefined) {
+      if (typeof notifyMeetEmail !== 'boolean') {
+        return res.status(400).json({error: 'Поле notifyMeetEmail должно быть булевым'});
+      }
+      updates.notifyMeetEmail = notifyMeetEmail;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({error: 'Не передано ни одного поля настроек уведомлений'});
     }
 
     const user = await Users.findOne({where: {chatId}});
@@ -86,9 +102,14 @@ notificationsRouter.patch('/notifications/preferences', authenticateAccessToken,
       return res.status(404).json({error: 'Пользователь не найден'});
     }
 
-    await user.update({notifyMeetTelegram});
+    if (updates.notifyMeetEmail === true && !String(user.email || '').trim()) {
+      return res.status(400).json({error: 'Сначала привяжите email в блоке «Безопасность и вход»'});
+    }
+
+    await user.update(updates);
     return res.status(200).json({
       notifyMeetTelegram: Boolean(user.notifyMeetTelegram),
+      notifyMeetEmail: Boolean(user.notifyMeetEmail),
     });
   } catch (err) {
     console.error('notification preferences error:', err);

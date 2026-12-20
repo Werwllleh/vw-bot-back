@@ -2,13 +2,20 @@ import express from "express";
 import {authenticateAccessToken} from "../services/auth.js";
 import {validateData} from "./protect.js";
 import {translite} from "../functions/translite.js";
-import {Partners} from "../models.js";
+import {Partners, Users, UserCompanies} from "../models.js";
 import {randomColor} from "../functions/randomColor.js";
 import {
   isCompanyClaimed,
   getMyAttachRequest,
   createAttachRequest,
 } from "../services/companies.js";
+import {getUserCompanyInfo} from "../services/cms.js";
+import {getUserWithRoles} from "../services/roles.js";
+import {
+  recordPartnerClick,
+  recordPartnerView,
+  getPartnerDetailedStats,
+} from "../services/partner-stats.js";
 import {createCaptchaChallenge, verifyCaptchaChallenge} from "../services/captcha.js";
 import {logEvent, EVENT_TYPES} from "../services/events.js";
 
@@ -160,5 +167,85 @@ router.post('/partners', authenticateAccessToken, async (req, res) => {
   }
 });
 
+
+// Публичный трекинг просмотров и переходов со страницы партнёра
+router.post(
+  '/partners/track',
+  express.text({type: 'text/plain', limit: '4kb'}),
+  async (req, res) => {
+    try {
+      let body = req.body;
+      if (typeof body === 'string') {
+        try {
+          body = JSON.parse(body);
+        } catch {
+          body = {};
+        }
+      }
+      const {slug, type, target} = body || {};
+      const ip = req.ip || req.headers['x-forwarded-for'] || '';
+      const userAgent = req.headers['user-agent'] || '';
+
+      if (type === 'view') {
+        const result = await recordPartnerView({slug, ip, userAgent});
+        return res.status(200).json(result);
+      }
+      if (type === 'click') {
+        const result = await recordPartnerClick({slug, target, ip, userAgent});
+        return res.status(200).json(result);
+      }
+      return res.status(400).json({error: 'Некорректный тип события'});
+    } catch (error) {
+      console.error('Ошибка трекинга партнёра:', error);
+      return res.status(500).json({error: 'internal error'});
+    }
+  },
+);
+
+// Статистика партнёра для владельца привязанной компании (или админа/контент-менеджера)
+router.get('/company/:id/stats', authenticateAccessToken, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({error: 'Некорректный id компании'});
+  }
+  const chatId = req.user?.chatId;
+  if (!chatId) {
+    return res.status(401).json({error: 'Не авторизован'});
+  }
+
+  try {
+    const user = await Users.findOne({where: {chatId}});
+    if (!user) {
+      return res.status(404).json({error: 'Пользователь не найден'});
+    }
+
+    const owned = await UserCompanies.findOne({where: {userId: user.id, companyId: id}});
+    if (!owned) {
+      const withRoles = await getUserWithRoles(chatId);
+      const isPrivileged = withRoles?.roles?.some((r) =>
+        ['SUPERADMIN', 'ADMIN', 'CONTENT_MANAGER'].includes(r),
+      );
+      if (!isPrivileged) {
+        return res.status(403).json({error: 'Нет доступа к статистике этой компании'});
+      }
+    }
+
+    const company = await getUserCompanyInfo(id);
+    if (!company?.slug) {
+      return res.status(404).json({error: 'Компания не найдена'});
+    }
+
+    const days = req.query.days ?? 30;
+    const stats = await getPartnerDetailedStats({slug: company.slug, days});
+    return res.status(200).json({
+      companyId: id,
+      title: company.title || '',
+      ...stats,
+    });
+  } catch (error) {
+    console.error('Ошибка получения статистики компании:', error);
+    return res.status(500).json({error: 'Не удалось загрузить статистику'});
+  }
+});
 
 export default router;

@@ -8,6 +8,7 @@ import {getUsersCars} from "../db/cars-methods.js";
 import {authenticateAccessToken} from "../services/auth.js";
 import {validateData} from "./protect.js";
 import {addUserCar, getUserCar, otherCars, updateUserCar} from "../services/cars.js";
+import {createCarTransferRequest} from "../services/car-transfer-requests.js";
 import {Cars, CarsImages} from "../models.js";
 import {logEvent, EVENT_TYPES, buildChanges, buildCarSlug} from "../services/events.js";
 
@@ -57,9 +58,14 @@ router.post("/add-car", authenticateAccessToken, async (req, res) => {
             message: "Этот автомобиль уже в вашем гараже — можно добавить фото",
           });
         }
+        const ownerHasTelegram = Number(checkCarData.chatId) > 0;
         return res.status(409).json({
           isOwner: false,
-          message: "Автомобиль с таким номером уже зарегистрирован на другого участника. Если это ваша машина — напишите администратору клуба для переноса",
+          canRequestTransfer: true,
+          ownerHasTelegram,
+          message: ownerHasTelegram
+            ? "Автомобиль с таким номером уже привязан к аккаунту через Telegram. Возможно, это ваш прошлый профиль — попробуйте войти через Telegram или подайте заявку на перенос."
+            : "Автомобиль с таким номером уже зарегистрирован в другом профиле. Если это ваша машина — подайте заявку на перенос администратору.",
         });
       }
     } catch (error) {
@@ -280,6 +286,76 @@ router.post("/car-info", async (req, res) => {
   }
 })
 
+router.post("/car-photo-event", authenticateAccessToken, async (req, res) => {
+  try {
+    const chatId = req.user?.chatId;
+    if (!chatId) {
+      return res.status(401).json({ message: "Не авторизован" });
+    }
+
+    const {
+      event,
+      carId,
+      reason,
+      stage,
+      fileName,
+      fileType,
+      fileSize,
+      status,
+      error,
+    } = req.body || {};
+
+    if (event !== "skipped" && event !== "upload_error") {
+      return res.status(400).json({ message: "Неизвестный тип события" });
+    }
+
+    let carPayload = {};
+    const parsedCarId = carId != null ? Number(carId) : null;
+    if (parsedCarId && Number.isInteger(parsedCarId)) {
+      const car = await Cars.findOne({
+        where: { id: parsedCarId, chatId: String(chatId) },
+        attributes: ["id", "brand", "model", "year", "number"],
+      });
+      if (car) {
+        carPayload = {
+          carId: car.id,
+          brand: car.brand,
+          model: car.model,
+          year: car.year,
+          number: car.number,
+          slug: buildCarSlug(car),
+        };
+      } else {
+        carPayload = { carId: parsedCarId };
+      }
+    }
+
+    const ua = String(req.headers["user-agent"] || "").slice(0, 220) || null;
+    const eventType =
+      event === "skipped"
+        ? EVENT_TYPES.CAR_PHOTO_SKIPPED
+        : EVENT_TYPES.CAR_PHOTO_UPLOAD_ERROR;
+
+    const payload = {
+      ...carPayload,
+      ...(reason ? { reason: String(reason).slice(0, 80) } : {}),
+      ...(stage ? { stage: String(stage).slice(0, 40) } : {}),
+      ...(fileName ? { fileName: String(fileName).slice(0, 140) } : {}),
+      ...(fileType ? { fileType: String(fileType).slice(0, 80) } : {}),
+      ...(typeof fileSize === "number" && Number.isFinite(fileSize) ? { fileSize } : {}),
+      ...(status != null ? { status: Number(status) || String(status).slice(0, 20) } : {}),
+      ...(error ? { error: String(error).slice(0, 300) } : {}),
+      ...(ua ? { userAgent: ua } : {}),
+    };
+
+    await logEvent(eventType, { chatId, payload });
+    return res.status(200).json({ ok: true });
+  } catch (e) {
+    console.error("Ошибка в car-photo-event:", e);
+    return res.status(500).json({ message: "Ошибка сервера" });
+  }
+});
+
 router.post("/other-cars", async (req, res) => {
   try {
 
@@ -338,6 +414,52 @@ router.get('/cars', async (req, res) => {
   } catch (e) {
     console.error(e);
     res.status(500).json({ message: 'Ошибка сервера' });
+  }
+});
+
+// Подача заявки на перенос уже зарегистрированного автомобиля в текущий профиль
+router.post('/cars/transfer-request', authenticateAccessToken, async (req, res) => {
+  try {
+    const hashData = await validateData(req, res);
+    if (!hashData?.chatId) return;
+
+    const { number, comment } = req.body || {};
+    if (!number || typeof number !== 'string') {
+      return res.status(400).json({ error: 'Укажите госномер автомобиля' });
+    }
+
+    const request = await createCarTransferRequest({
+      requesterChatId: hashData.chatId,
+      carNumber: number,
+      comment,
+    });
+
+    return res.status(201).json({
+      request: {
+        id: request.id,
+        carNumber: request.carNumber,
+        carTitle: request.carTitle,
+        status: request.status,
+        ownerNotified: request.ownerNotified,
+        createdAt: request.createdAt,
+      },
+      message: 'Заявка на перенос отправлена администратору',
+    });
+  } catch (err) {
+    const map = {
+      COMMENT_TOO_SHORT: [400, 'Опишите ситуацию подробнее (минимум 15 символов)'],
+      COMMENT_TOO_LONG: [400, 'Комментарий слишком длинный (максимум 1000 символов)'],
+      USER_NOT_FOUND: [404, 'Пользователь не найден'],
+      USER_BANNED: [403, 'Ваш аккаунт заблокирован'],
+      CAR_NOT_FOUND: [404, 'Автомобиль с таким номером не найден'],
+      ALREADY_OWNER: [409, 'Этот автомобиль уже находится в вашем гараже'],
+      REQUEST_ALREADY_PENDING: [409, 'Вы уже отправили заявку на этот автомобиль — она ожидает проверки администратором'],
+      DAILY_LIMIT_EXCEEDED: [429, 'Превышен дневной лимит заявок на перенос (не более 3 в сутки)'],
+    };
+    const mapped = map[err?.message];
+    if (mapped) return res.status(mapped[0]).json({ error: mapped[1] });
+    console.error('Ошибка создания заявки на перенос авто:', err);
+    return res.status(500).json({ error: 'Не удалось отправить заявку, попробуйте позже' });
   }
 });
 

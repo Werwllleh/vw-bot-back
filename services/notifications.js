@@ -2,6 +2,7 @@ import * as webpush from 'web-push';
 import {Op} from 'sequelize';
 import {PushSubscriptions, Users} from '../models.js';
 import {authBot, bot} from '../index.js';
+import {isEmailConfigured, sendMeetNotificationEmail} from './email.js';
 
 let vapidConfigured = false;
 
@@ -64,7 +65,7 @@ export const removePushSubscription = async (endpoint) => {
 };
 
 export const getMeetNotificationStats = async () => {
-  const [pushCount, pushUsersCount, telegramCount, telegramTotal] = await Promise.all([
+  const [pushCount, pushUsersCount, telegramCount, telegramTotal, emailCount, emailTotal] = await Promise.all([
     PushSubscriptions.count(),
     PushSubscriptions.count({where: {chatId: {[Op.not]: null}}}),
     Users.count({
@@ -80,6 +81,19 @@ export const getMeetNotificationStats = async () => {
         banned: false,
       },
     }),
+    Users.count({
+      where: {
+        email: {[Op.and]: [{[Op.not]: null}, {[Op.ne]: ''}]},
+        banned: false,
+        notifyMeetEmail: true,
+      },
+    }),
+    Users.count({
+      where: {
+        email: {[Op.and]: [{[Op.not]: null}, {[Op.ne]: ''}]},
+        banned: false,
+      },
+    }),
   ]);
   const pushGuestsCount = Math.max(0, pushCount - pushUsersCount);
   return {
@@ -88,7 +102,10 @@ export const getMeetNotificationStats = async () => {
     pushGuestsCount,
     telegramCount,
     telegramTotal,
+    emailCount,
+    emailTotal,
     vapidConfigured: isVapidConfigured(),
+    emailConfigured: isEmailConfigured(),
   };
 };
 
@@ -195,11 +212,42 @@ const sendTelegramBatch = async (chatIds, {title, body, url}) => {
   return {sent, blocked, failed, ...(lastError && sent === 0 ? {lastError} : {})};
 };
 
+const sendEmailBatch = async (recipients, {title, body, url}) => {
+  if (!isEmailConfigured()) {
+    return {sent: 0, failed: recipients.length, error: 'SMTP не настроен на сервере'};
+  }
+
+  let sent = 0;
+  let failed = 0;
+  let lastError = null;
+
+  for (const recipient of recipients) {
+    try {
+      await sendMeetNotificationEmail({
+        to: recipient.email,
+        userName: recipient.name || 'Участник клуба',
+        title,
+        body,
+        url,
+      });
+      sent += 1;
+    } catch (err) {
+      failed += 1;
+      lastError = err?.message || 'unknown error';
+    }
+    if (recipients.length > 1) {
+      await sleep(150);
+    }
+  }
+
+  return {sent, failed, ...(lastError && sent === 0 ? {lastError} : {})};
+};
+
 export const broadcastMeetNotification = async ({
   title,
   body,
   url = '/meet',
-  channels = {webPush: true, telegram: true},
+  channels = {webPush: true, telegram: true, email: false},
   testOnly = false,
   adminChatId = null,
   adminEndpoint = null,
@@ -216,6 +264,7 @@ export const broadcastMeetNotification = async ({
     testOnly: Boolean(testOnly),
     webPush: null,
     telegram: null,
+    email: null,
   };
 
   if (channels?.webPush) {
@@ -264,6 +313,41 @@ export const broadcastMeetNotification = async ({
       body: cleanBody,
       url: cleanUrl,
     });
+  }
+
+  if (channels?.email) {
+    let recipients = [];
+    if (testOnly) {
+      if (adminChatId) {
+        const adminUser = await Users.findOne({
+          where: {chatId: String(adminChatId)},
+          attributes: ['email', 'name'],
+        });
+        if (adminUser?.email) {
+          recipients = [{email: adminUser.email, name: adminUser.name}];
+        } else {
+          result.email = {sent: 0, failed: 0, error: 'У вашего аккаунта не привязан email'};
+        }
+      }
+    } else {
+      const users = await Users.findAll({
+        where: {
+          email: {[Op.and]: [{[Op.not]: null}, {[Op.ne]: ''}]},
+          banned: false,
+          notifyMeetEmail: true,
+        },
+        attributes: ['email', 'name'],
+      });
+      recipients = users.map((u) => ({email: u.email, name: u.name}));
+    }
+
+    if (!result.email) {
+      result.email = await sendEmailBatch(recipients, {
+        title: cleanTitle,
+        body: cleanBody,
+        url: cleanUrl,
+      });
+    }
   }
 
   return result;
