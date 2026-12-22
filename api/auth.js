@@ -492,22 +492,37 @@ router.post('/auth/forgot-password', authLimiter, async (req, res) => {
     }
 
     if (user.banned) {
-      return res.status(403).json({ error: 'Пользователь заблокирован', reason: user.banReason });
+      // Не раскрываем статус блокировки/существования аккаунта без авторизации
+      return res.status(200).json(genericResponse);
     }
 
-    // Аннулируем все предыдущие активные токены сброса
+    const now = new Date();
+    const usedCleanupCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    // Очищаем истёкшие и старые использованные токены
+    await PasswordResetTokens.destroy({
+      where: {
+        [Op.or]: [
+          { expiresAt: { [Op.lt]: now } },
+          { used: true, updatedAt: { [Op.lt]: usedCleanupCutoff } },
+        ],
+      },
+    }).catch(() => {});
+
+    // Аннулируем все предыдущие активные токены сброса пользователя
     await PasswordResetTokens.update(
       { used: true },
       { where: { userId: user.id, used: false } }
     );
 
-    // Генерируем новый токен
+    // Генерируем новый токен и сохраняем в БД только его SHA-256 хеш
     const token = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 час
 
     await PasswordResetTokens.create({
       userId: user.id,
-      token,
+      token: tokenHash,
       expiresAt,
       used: false,
     });
@@ -560,7 +575,7 @@ router.post('/auth/forgot-password', authLimiter, async (req, res) => {
         console.error('[auth] Ошибка отправки email для сброса пароля:', mailErr?.message);
       }
     } else {
-      console.warn(`[auth] SMTP не настроен. Токен для ${user.email} сгенерирован (resetUrl: ${resetUrl})`);
+      console.warn(`[auth] SMTP не настроен. Ссылка сброса пароля не отправлена по email (userId=${user.id}).`);
     }
 
     await logEvent(EVENT_TYPES.USER_UPDATED, {
@@ -593,9 +608,11 @@ router.post('/auth/reset-password', authLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Пароль должен быть не менее 8 символов' });
     }
 
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+
     const resetToken = await PasswordResetTokens.findOne({
       where: {
-        token,
+        token: { [Op.or]: [tokenHash, token] },
         used: false,
         expiresAt: { [Op.gt]: new Date() },
       },

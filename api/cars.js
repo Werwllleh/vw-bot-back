@@ -271,7 +271,10 @@ router.post("/car-info", async (req, res) => {
         });
       }
 
-      return res.status(200).json(carData);
+      const publicCar = typeof carData.toJSON === "function" ? carData.toJSON() : { ...carData };
+      delete publicCar.chatId;
+
+      return res.status(200).json(publicCar);
 
     } catch (error) {
       console.error("Ошибка при поиске авто:", error);

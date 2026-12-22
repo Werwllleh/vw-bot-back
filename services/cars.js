@@ -36,6 +36,8 @@ export const addUserCar = async (chatId, data) => {
   });
 };
 
+const PUBLIC_USER_ATTRIBUTES = ['id', 'name', 'color', 'instagram', 'avatar'];
+
 export const getUserCar = async (number, carId) => {
 
   if (number) {
@@ -46,6 +48,7 @@ export const getUserCar = async (number, carId) => {
         {
           model: Users,
           required: false,
+          attributes: PUBLIC_USER_ATTRIBUTES,
         },
         {
           model: CarsImages,
@@ -63,6 +66,7 @@ export const getUserCar = async (number, carId) => {
         {
           model: Users,
           required: false,
+          attributes: PUBLIC_USER_ATTRIBUTES,
         },
         {
           model: CarsImages,
@@ -79,6 +83,7 @@ export const getUserCar = async (number, carId) => {
 
 export const otherCars = async (count) => {
   const allCars = await Cars.findAll({
+    attributes: { exclude: ['chatId'] },
     include: [
       {
         model: CarsImages,
@@ -88,11 +93,12 @@ export const otherCars = async (count) => {
     ]
   });
 
-  if (count) {
-    return getRandomItems(allCars, count);
+  const safeCount = count != null ? Math.min(Math.max(Number(count) || 1, 1), 50) : null;
+  if (safeCount) {
+    return getRandomItems(allCars, safeCount);
   }
 
-  return allCars;
+  return allCars.slice(0, 50);
 }
 
 export const updateUserCar = async (carId, data) => {

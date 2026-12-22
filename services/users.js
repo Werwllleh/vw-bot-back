@@ -59,6 +59,7 @@ export const getUserInfo = async (chatId) => {
     const userJson = userData.toJSON();
     userJson.hasPassword = !!userJson.password;
     delete userJson.password;
+    delete userJson.adminNote;
 
     return userJson;
   } catch (err) {

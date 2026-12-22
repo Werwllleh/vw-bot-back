@@ -116,8 +116,13 @@ export const normalizePlateSearchVariants = (input) => {
   return Array.from(new Set([trimmed, toCyrillic(trimmed), toLatin(trimmed)]));
 };
 
+const PUBLIC_USER_ATTRIBUTES = ['id', 'name', 'color', 'instagram', 'avatar'];
+
 export const getUsersCars = async ({ number, page = 1, limit = 20 }) => {
   try {
+    const safePage = Math.max(Number.isFinite(Number(page)) ? Math.floor(Number(page)) : 1, 1);
+    const safeLimit = Math.min(Math.max(Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 20, 1), 50);
+
     const variants = number ? normalizePlateSearchVariants(number) : [];
     const whereCondition = variants.length > 0
       ? {
@@ -129,14 +134,16 @@ export const getUsersCars = async ({ number, page = 1, limit = 20 }) => {
       }
       : {};
 
-    // 🔹 Если есть поиск — без пагинации
+    // 🔹 Если есть поиск — возвращаем совпадения с разумным лимитом
     if (number) {
       const rows = await Cars.findAll({
         where: whereCondition,
+        attributes: { exclude: ['chatId'] },
         include: [
-          { model: Users },
+          { model: Users, attributes: PUBLIC_USER_ATTRIBUTES },
           { model: CarsImages },
         ],
+        limit: 50,
         order: [['createdAt', 'DESC'], [CarsImages, 'isMain', 'DESC'], [CarsImages, 'id', 'ASC']],
       });
 
@@ -149,18 +156,19 @@ export const getUsersCars = async ({ number, page = 1, limit = 20 }) => {
     }
 
     // 🔹 Пагинация
-    const offset = (page - 1) * limit;
+    const offset = (safePage - 1) * safeLimit;
 
     const { count, rows } = await Cars.findAndCountAll({
       where: whereCondition,
+      attributes: { exclude: ['chatId'] },
       include: [
-        { model: Users },
+        { model: Users, attributes: PUBLIC_USER_ATTRIBUTES },
         {
           model: CarsImages,
           required: true
         },
       ],
-      limit,
+      limit: safeLimit,
       offset,
       order: [['createdAt', 'DESC'], [CarsImages, 'isMain', 'DESC'], [CarsImages, 'id', 'ASC']],
       distinct: true, // ❗ обязательно при include
@@ -169,9 +177,9 @@ export const getUsersCars = async ({ number, page = 1, limit = 20 }) => {
     return {
       data: rows,
       total: count,
-      page,
-      limit,
-      pages: Math.ceil(count / limit),
+      page: safePage,
+      limit: safeLimit,
+      pages: Math.ceil(count / safeLimit),
     };
   } catch (err) {
     console.error('Ошибка при получении автомобилей', err);
